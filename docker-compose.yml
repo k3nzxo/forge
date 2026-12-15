@@ -1,0 +1,15 @@
+services:
+  forge:
+    build: .
+    restart: unless-stopped
+    user: "1000:1000"
+    env_file: .env
+    environment:
+      TZ: Europe/Berlin
+      STATE_PATH: /data/state.json
+    volumes:
+      - ./data:/data
+      # nur lesen: welcher Stand von juiced gerade auf dem Server liegt, und die Backups
+      - ../juiced/.git:/projects/juiced/.git:ro
+      - /mnt/storagebox/juiced-backups:/backups/juiced:ro
+    mem_limit: 160m

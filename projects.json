@@ -1,0 +1,12 @@
+[
+  {
+    "key": "juiced",
+    "name": "JUICED",
+    "repo": "k3nzxo/juiced",
+    "branch": "main",
+    "site": "https://juiced.team",
+    "health": "https://juiced.team/api/health",
+    "git_dir": "/projects/juiced/.git",
+    "backups": "/backups/juiced"
+  }
+]
