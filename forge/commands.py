@@ -327,12 +327,29 @@ def add_commands(bot):
         if not await allowed(i):
             return
         await i.response.defer(ephemeral=True, thinking=True)
+        await bot.check_expiry()
         info = await bot.host_info()
         e = bot.host_embed(info) if info else discord.Embed(title="🖥️ Server", color=ui.GREY, description="The deployer did not answer.")
         exp = bot.expiry_lines()
         if exp:
             e.add_field(name="Certificates, domains, storage", value="\n".join(exp)[:1024], inline=False)
         await i.followup.send(embed=e, ephemeral=True)
+
+    @tree.command(name="offsite", description="Copy the backups to the offsite storage now")
+    @app_commands.describe(project="Which project (default: all with backups)")
+    @app_commands.choices(project=all_choices)
+    async def offsite(i: discord.Interaction, project: Optional[app_commands.Choice[str]] = None):
+        if not await allowed(i, owner=True):
+            return
+        await i.response.defer(ephemeral=True, thinking=True)
+        ps = [bot.by_key[project.value]] if project else [p for p in bot.projects
+                                                          if (p.get("preview") or {}).get("backups_host") or p.get("backups_host")]
+        lines = []
+        for p in ps:
+            res = await bot.offsite_backup(p, i.user)
+            lines.append(f"{p.get('emoji', '◆')} {bot.title(p)}: " + ("not configured (RESTIC_* in .env)" if res is None else
+                                                                     ("✅ copied" if res["ok"] else "❌ failed, see #alerts")))
+        await i.followup.send("☁️ " + ("\n".join(lines) or "No project has backups configured."), ephemeral=True)
 
     @tree.command(name="snapshot", description="Save the database now (as before a deploy)")
     @app_commands.describe(project="Which project")

@@ -90,7 +90,7 @@ COMMANDS = [("/status", "project status"), ("/commits", "latest commits"), ("/de
             ("/ask", "question about the code"), ("/review", "review a pull request"), ("/jobs", "all jobs"),
             ("/continue", "more instructions in a job thread"), ("/task", "add a task to the board"), ("/tasks", "list all tasks"),
             ("/remember", "note for every future worker"), ("/memory", "list or remove notes"), ("/budget", "monthly Claude limit"),
-            ("/preview", "preview links or stop it"), ("/errors", "errors found in the logs"), ("/snapshot", "save the database now"),
+            ("/preview", "preview links or stop it"), ("/errors", "errors found in the logs"), ("/snapshot", "save the database now"), ("/offsite", "copy backups offsite now"),
             ("/snapshots", "list and restore database snapshots"), ("/backuptest", "check that the newest backup restores"),
             ("/server", "OS updates, certificates, domains, storage"), ("/lighthouse", "PageSpeed scores"),
             ("/visitors", "page views without cookies"), ("/slowqueries", "slowest database queries"), ("/report", "monthly report image"),
