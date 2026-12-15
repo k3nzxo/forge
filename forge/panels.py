@@ -177,7 +177,7 @@ def info_body(bot, ck: str, key: str, p: Optional[dict]) -> str:
         return "\n".join(out)
     if (ck, key) == ("workshop", "jobs"):
         js = bot.werkstatt.recent(6)
-        head = "**Workshop** · " + bot.workshop_summary() + "\n💸 " + bot.usage_text().split("\n")[0]
+        head = "**Workshop** · " + bot.workshop_summary() + "\n🪙 " + bot.usage_text().split("\n")[0]
         if not js:
             return head + "\n-# No jobs yet. Start one in ⚡ control (**Job** / **Ask**) or from a task on 📋 board."
         return head + "\n" + "\n".join(f"{JOB_STATUS.get(j['status'], j['status'])} · **#{j['id']}** <#{j['thread']}>"

@@ -227,7 +227,8 @@ def shot(root: str, p: dict, a):
         ctx = browser.new_context(viewport={"width": w, "height": h}, device_scale_factor=1, is_mobile=a.mobile,
                                   has_touch=a.mobile, color_scheme=a.scheme, locale="en-US")
         page = ctx.new_page()
-        page.on("pageerror", lambda e: errors.append(f"pageerror: {str(e)[:300]}"))
+        page.on("pageerror", lambda e: errors.append(
+            "pageerror: " + ((getattr(e, "stack", "") or str(e)).replace(base, "")[:900])))
         page.on("console", lambda m: errors.append(f"console.{m.type}: {m.text[:300]}") if m.type == "error" else None)
         page.on("response", lambda r: failed.append(f"{r.status} {r.request.method} {r.url[len(base):] if r.url.startswith(base) else r.url}")
                 if r.status >= 400 else None)

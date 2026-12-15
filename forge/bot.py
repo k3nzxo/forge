@@ -1426,8 +1426,8 @@ class Forge(Ops, Extras, Tidy, discord.Client):
                 send, kw = i.response.edit_message, {}
             else:
                 send, kw = i.response.send_message, {"ephemeral": True}
-            await send(content=f"💸 The monthly Claude budget is used up ({self.budget_text()}). Start anyway?",
-                       view=panels.confirm("Start anyway", f"forge:budgetgo:{token}", "💸"), **kw)
+            await send(content=f"🪙 The monthly token limit is used up ({self.budget_text()}). Start anyway?",
+                       view=panels.confirm("Start anyway", f"forge:budgetgo:{token}", "🪙"), **kw)
             return None
         if i.response.is_done():
             await i.followup.send("⏳ Starting …", ephemeral=True)

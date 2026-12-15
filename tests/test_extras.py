@@ -56,10 +56,10 @@ def test_quiet_hours_and_alert_ping(tmp_path, monkeypatch):
 
 def test_budget(tmp_path):
     b = make(tmp_path)
-    b.werkstatt.jobs["1"] = {"id": "1", "created": time.time(), "cost": 30.0, "status": "merged", "project": "juiced"}
+    b.werkstatt.jobs["1"] = {"id": "1", "created": time.time(), "tokens": 30_000_000, "status": "merged", "project": "juiced"}
     assert not b.over_budget() and "no limit" in b.budget_text()
-    b.budget["usd"] = 25
-    assert b.over_budget() and "$30.00 of $25" in b.budget_text()
+    b.budget["mtok"] = 25
+    assert b.over_budget() and "30M of 25M tokens" in b.budget_text()
     asyncio.run(b.check_budget())
     asyncio.run(b.check_budget())
     warn = [s for s in b.sent if s[0] == "hq/alerts"]

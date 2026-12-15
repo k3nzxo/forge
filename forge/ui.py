@@ -56,6 +56,14 @@ def bar(frac: Optional[float], n: int = 10) -> str:
     return "▰" * k + "▱" * (n - k)
 
 
+def tok(n: float) -> str:
+    """Token count, short: 850, 12k, 1.4M."""
+    n = int(n or 0)
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M".replace(".0M", "M")
+    return f"{n / 1000:.0f}k" if n >= 10_000 else (f"{n / 1000:.1f}k" if n >= 1000 else str(n))
+
+
 def plural(n: int, one: str, many: Optional[str] = None) -> str:
     return f"{n} {one if n == 1 else (many or one + 's')}"
 

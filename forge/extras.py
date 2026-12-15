@@ -128,25 +128,29 @@ class Extras:
     # ------------------------------------------------------------ budget
     @property
     def budget(self) -> dict:
-        return self.state.data.setdefault("budget", {"usd": 0})
+        return self.state.data.setdefault("budget", {"mtok": 0})
+
+    def limit(self) -> int:
+        return int(float(self.budget.get("mtok") or 0) * 1_000_000)
 
     def month_cost(self) -> float:
+        """Tokens of this month's jobs (name kept from when Forge counted dollars)."""
         start = datetime.now(TZ).replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp()
         return self.usage(start)[1]
 
     def over_budget(self) -> bool:
-        usd = float(self.budget.get("usd") or 0)
+        usd = self.limit()
         return bool(usd) and self.month_cost() >= usd
 
     def budget_text(self) -> str:
-        usd = float(self.budget.get("usd") or 0)
+        usd = self.limit()
         cost = self.month_cost()
         if not usd:
-            return f"≈ ${cost:.2f} this month · no limit set (`/budget`)"
-        return f"≈ ${cost:.2f} of ${usd:.0f} this month `{ui.bar(min(1, cost / usd), 10)}`"
+            return f"{ui.tok(cost)} tokens this month · no limit set (`/budget`)"
+        return f"{ui.tok(cost)} of {ui.tok(usd)} tokens this month `{ui.bar(min(1, cost / usd), 10)}`"
 
     async def check_budget(self):
-        usd = float(self.budget.get("usd") or 0)
+        usd = self.limit()
         if not usd:
             return
         month, cost = datetime.now(TZ).strftime("%Y-%m"), self.month_cost()
@@ -158,7 +162,7 @@ class Extras:
                 break                                   # this level (and the lower ones) were already reported
             self.budget["warned"] = [m for m in self.budget["warned"] if m.startswith(month)] + [mark]
             self.state.save()
-            await self.alert(discord.Embed(title=f"💸 Claude budget {text}", color=ui.YELLOW if level < 1 else ui.RED,
+            await self.alert(discord.Embed(title=f"🪙 Claude token limit {text}", color=ui.YELLOW if level < 1 else ui.RED,
                                            description=self.budget_text() + "\nChange it with `/budget`."), ping=level >= 1)
             break
 
@@ -384,7 +388,7 @@ class Extras:
             await ch.send(f"⏭️ Job **#{job2['id']}** starts after this one is merged: <#{job2['thread']}>")
         elif cmd == "status":
             await ch.send(f"{panels.JOB_STATUS.get(job['status'], job['status'])} · {ui.plural(job.get('runs', 0), 'run')} · "
-                          f"≈ ${job.get('cost', 0):.2f}" + (f" · [PR #{job['pr']}]({job['pr_url']})" if job.get("pr") else ""))
+                          f"{ui.tok(job.get('tokens', 0))} tokens" + (f" · [PR #{job['pr']}]({job['pr_url']})" if job.get("pr") else ""))
         else:
             await ch.send(self.THREAD_HELP)
         return True
@@ -1011,7 +1015,7 @@ class Extras:
                              "errors": sum(1 for e in self.errors.values() if e["project"] == p["key"] and t0 <= e["first"] < t1)})
         jobs = [j for j in self.werkstatt.jobs.values() if t0 <= j.get("created", 0) < t1]
         return {"month": first.strftime("%B %Y"), "projects": projects, "jobs": len(jobs),
-                "merged": sum(j["status"] == "merged" for j in jobs), "cost": sum(j.get("cost", 0) for j in jobs),
+                "merged": sum(j["status"] == "merged" for j in jobs), "cost": sum(j.get("tokens", 0) for j in jobs),
                 "tasks": sum(1 for t in self.tasks.values() if t1 > t.get("done_at", 0) >= t0), "days": days}
 
     async def monthly_report(self, first: Optional[datetime] = None):

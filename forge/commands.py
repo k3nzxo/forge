@@ -151,7 +151,7 @@ def add_commands(bot):
                  + (f" · [PR #{j['pr']}]({j['pr_url']})" if j.get("pr") else "") + f" · {ui.ts(j['created'])}" for j in js]
         run, queued = bot.werkstatt.counts()
         e = discord.Embed(title="🛠️ Workshop", color=ui.ORANGE, description=ui.lines_capped(lines))
-        e.set_footer(text=f"{run} working · {queued} queued · cost so far ≈ ${sum(j.get('cost', 0) for j in bot.werkstatt.jobs.values()):.2f}")
+        e.set_footer(text=f"{run} working · {queued} queued · {ui.tok(sum(j.get('tokens', 0) for j in bot.werkstatt.jobs.values()))} tokens so far")
         await i.response.send_message(embed=e, ephemeral=True)
 
     @tree.command(name="continue", description="In a job thread: give the worker further instructions")
@@ -214,7 +214,7 @@ def add_commands(bot):
     async def usage(i: discord.Interaction):
         if not await allowed(i):
             return
-        await i.response.send_message(embed=discord.Embed(title="💸 Claude usage", color=ui.ORANGE, description=bot.usage_text()),
+        await i.response.send_message(embed=discord.Embed(title="🪙 Claude usage", color=ui.ORANGE, description=bot.usage_text()),
                                       ephemeral=True)
 
     @tree.command(name="backuptest", description="Restore the newest backup into a throwaway database and check it")
@@ -263,15 +263,16 @@ def add_commands(bot):
                                       view=v, ephemeral=True)
 
     # ------------------------------------------------------------ Forge 5
-    @tree.command(name="budget", description="Monthly limit for the Claude workers (0 = no limit)")
-    @app_commands.describe(usd="Dollars per month, as Claude reports them")
-    async def budget(i: discord.Interaction, usd: Optional[float] = None):
+    @tree.command(name="budget", description="Monthly token limit for the Claude workers (0 = no limit)")
+    @app_commands.describe(million_tokens="Million tokens per month, e.g. 20")
+    async def budget(i: discord.Interaction, million_tokens: Optional[float] = None):
         if not await allowed(i, owner=True):
             return
-        if usd is not None:
-            bot.budget["usd"] = max(0.0, usd)
+        if million_tokens is not None:
+            bot.budget["mtok"] = max(0.0, million_tokens)
+            bot.budget.pop("usd", None)
             bot.state.save()
-        await i.response.send_message(f"💸 {bot.budget_text()}\n-# At 80 % you get a warning. At 100 % routines pause and new jobs ask first.",
+        await i.response.send_message(f"🪙 {bot.budget_text()}\n-# At 80 % you get a warning. At 100 % routines pause and new jobs ask first.",
                                       ephemeral=True)
 
     @tree.command(name="quiet", description="Quiet hours: no pings at night except outages")

@@ -430,7 +430,7 @@ class Ops:
         upcoming = sorted((r for r in self.routines.values() if not r.get("paused")), key=lambda r: r["next"])[:3]
         ws += [f"⏰ {r['name']} {ui.ts(r['next'])}" for r in upcoming]
         e.add_field(name="🔧 Workshop", value="\n".join(ws)[:1024], inline=False)
-        e.add_field(name="💸 Claude usage", value=self.budget_text(), inline=False)
+        e.add_field(name="🪙 Claude usage", value=self.budget_text(), inline=False)
         srv = []
         host = self.state.data.get("host") or {}
         if host.get("updates") or host.get("reboot"):
@@ -445,7 +445,7 @@ class Ops:
 
     def usage(self, since: float) -> Tuple[int, float]:
         js = [j for j in self.werkstatt.jobs.values() if j.get("created", 0) >= since]
-        return len(js), sum(j.get("cost", 0) for j in js)
+        return len(js), sum(j.get("tokens", 0) for j in js)
 
     def usage_text(self) -> str:
         now = datetime.now(TZ)
@@ -453,8 +453,8 @@ class Ops:
         parts = []
         for label, start in (("today", day), ("7 days", now - timedelta(days=7)), ("this month", day.replace(day=1))):
             n, cost = self.usage(start.timestamp())
-            parts.append(f"{label}: {ui.plural(n, 'job')} · ≈ ${cost:.2f}")
-        return " · ".join(parts) + "\n-# Claude reports the cost as if billed per token; on a subscription it counts against your limits."
+            parts.append(f"{label}: {ui.plural(n, 'job')} · {ui.tok(cost)} tokens")
+        return " · ".join(parts) + "\n-# New tokens the workers used (input + output); they count against your Claude plan's limits."
 
     # ------------------------------------------------------------ backup test
     async def backup_test(self, p: dict, by=None) -> Optional[dict]:

@@ -9,6 +9,8 @@ from zoneinfo import ZoneInfo
 
 from PIL import Image, ImageDraw, ImageFont
 
+from . import ui
+
 TZ = ZoneInfo("Europe/Berlin")
 BG, CARD, CARD2, GRID, TEXT, MUTED, FAINT = (14, 15, 17), (27, 28, 32), (35, 37, 42), (48, 50, 56), (240, 241, 244), (150, 154, 163), (95, 99, 108)
 ORANGE, GREEN, RED, YELLOW, BLUE, PURPLE = (242, 107, 31), (52, 199, 120), (240, 82, 82), (245, 185, 50), (96, 160, 255), (170, 120, 240)
@@ -550,7 +552,7 @@ def monthly(data: dict) -> bytes:
     c.text((48, 66), data["month"], 40, TEXT, weight="bold")
     tiles = [("Commits", str(sum(p["commits"] for p in data["projects"]))), ("Deploys", str(sum(p["deploys"] for p in data["projects"]))),
              ("Jobs", f"{data['jobs']} · {data['merged']} merged"), ("Tasks done", str(data["tasks"])),
-             ("Claude", f"≈ ${data['cost']:.0f}")]
+             ("Claude", f"{ui.tok(data['cost'])} tokens")]
     tw = (W - 96 - 4 * 16) / 5
     for n, (label, value) in enumerate(tiles):
         x = 48 + n * (tw + 16)

@@ -538,6 +538,9 @@ class Werkstatt:
         code, err_tail = self.exit
         res = run.result or {}
         job["cost"] = round(job.get("cost", 0) + float(res.get("total_cost_usd") or 0), 4)
+        use = res.get("usage") or {}             # new tokens of this run (cache reads are cheap re-reads, not counted)
+        job["tokens"] = job.get("tokens", 0) + sum(int(use.get(k) or 0) for k in
+                                                   ("input_tokens", "output_tokens", "cache_creation_input_tokens"))
         job["turns"] = job.get("turns", 0) + int(res.get("num_turns") or 0)
         stopped = bool(job.get("stop"))
         failed = not stopped and (code != 0 or res.get("is_error") or not res)
@@ -574,7 +577,7 @@ class Werkstatt:
                 e.title = "Result"
             last = n == len(chunks) - 1
             if last:
-                e.set_footer(text=f"{ui.dur(time.time() - run.started)} · {ui.plural(len(run.steps), 'step')} · ≈ ${job.get('cost', 0):.2f} so far")
+                e.set_footer(text=f"{ui.dur(time.time() - run.started)} · {ui.plural(len(run.steps), 'step')} · {ui.tok(job.get('tokens', 0))} tokens so far")
             await self.say(job, embed=e, view=view if last and not extra else None, ping=n == 0)
         await self.post_shots(job)
         if extra:
