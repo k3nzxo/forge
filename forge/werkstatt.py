@@ -43,6 +43,9 @@ GENERAL = {"key": "general", "name": "general", "title": "General", "emoji": "�
 GENERAL_RULES = """You are the Forge assistant on a server, unattended: nobody can answer questions while you work.
 Answer the owner's general question (not tied to one of their code projects). Use web search when facts may be recent.
 Reply in English, short and clear. Do not create, change or run anything on the server."""
+# Claude Code start-up notes that are not the reason a run failed
+NOISE = re.compile(r"configuration file not found|backup file exists|restore it by running|\.claude\.json", re.I)
+AUTH_FAIL = re.compile(r"Failed to authenticate|Invalid bearer token|\b401\b.*(auth|token)|OAuth token has expired", re.I)
 STATUS_ICON = {"waiting": "⏸️", "queued": "⏳", "running": "🔄", "done": "🟣", "answered": "✅", "merged": "✅", "dropped": "🗑️",
                "failed": "❌", "stopped": "⏹️"}
 
@@ -522,9 +525,17 @@ class Werkstatt:
             await live.edit(embed=self.live_embed(job, run, project, "stop" if stopped else ("fail" if failed else "ok")), view=None)
         if stopped or failed:
             job["status"] = "stopped" if stopped else "failed"
-            detail = "\n".join(err_tail[-8:]) or str(res.get("result") or "")[:800]
+            tail = [x for x in err_tail if not NOISE.search(x)]
+            result = str(res.get("result") or "")
+            detail = "\n".join(x for x in (result[:800] if res.get("is_error") else "", "\n".join(tail[-8:])) if x) or result[:800]
             e = discord.Embed(color=ui.RED, title="⏹️ Stopped" if stopped else "❌ Failed",
                               description=ui.code(detail.splitlines(), 1800) if detail else None)
+            if not stopped and AUTH_FAIL.search(detail):
+                e.title = "🔑 Claude access is not valid"
+                e.add_field(name="Fix", inline=False, value=(
+                    "The Claude token of the worker expired or was revoked. On your PC run `claude setup-token`, then on the "
+                    "server put the new token into `~/forge/.env` as `CLAUDE_CODE_OAUTH_TOKEN` and restart the worker "
+                    "(`docker compose up -d worker`). Then write in this thread to try again."))
             e.set_footer(text="Write in this thread to try again")
             await self.say(job, embed=e, ping=not stopped)
             return

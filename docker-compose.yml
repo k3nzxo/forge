@@ -47,6 +47,7 @@ services:
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       CLAUDE_MODEL: ${CLAUDE_MODEL:-}
+      CLAUDE_CONFIG_DIR: /home/forge/.claude  # keeps .claude.json in the mounted folder, so it survives rebuilds
     volumes:
       - ./work:/work
       - ./data/claude:/home/forge/.claude     # conversations, so "keep writing in the thread" works

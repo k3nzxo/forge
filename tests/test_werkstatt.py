@@ -208,3 +208,12 @@ def test_general_question_without_repository(tmp_path, monkeypatch):
     assert rules == ws.GENERAL_RULES and "Bash" in cmd[cmd.index("--disallowedTools"):]
     asyncio.run(w.cleanup(job))
     assert not os.path.isdir(os.path.join(ws.WORK, "jobs", job["id"]))
+
+
+def test_failure_text_skips_config_notes_and_spots_expired_token():
+    notes = ['Claude configuration file not found at: /home/forge/.claude.json',
+             'A backup file exists at: /home/forge/.claude/backups/.claude.json.backup.1',
+             'You can manually restore it by running: cp -f "a" "b"']
+    assert all(ws.NOISE.search(x) for x in notes)
+    assert ws.AUTH_FAIL.search("Failed to authenticate. API Error: 401 Invalid bearer token")
+    assert not ws.AUTH_FAIL.search("npm test failed with 2 errors")
