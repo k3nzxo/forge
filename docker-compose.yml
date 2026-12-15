@@ -7,9 +7,44 @@ services:
     environment:
       TZ: Europe/Berlin
       STATE_PATH: /data/state.json
+      WORK_DIR: /work
+      DOCKER_API: http://docker-proxy:2375
+      DEPLOYER_URL: http://deployer:8099
     volumes:
       - ./data:/data
-      # nur lesen: welcher Stand von juiced gerade auf dem Server liegt, und die Backups
+      - ./work:/work                          # Arbeitskopien der Werkstatt
+      - ./data/claude:/home/forge/.claude     # Claude-Code-Verläufe (für "im Thread weiterschreiben")
+      # nur lesen: welcher Stand gerade auf dem Server liegt, und die Backups
       - ../juiced/.git:/projects/juiced/.git:ro
+      - ./.git:/projects/forge/.git:ro
       - /mnt/storagebox/juiced-backups:/backups/juiced:ro
-    mem_limit: 160m
+    mem_limit: 2g
+    cpus: 1.5
+    depends_on: [docker-proxy, deployer]
+
+  # Container-Liste für Forge, nur lesen: Forge selbst bekommt keinen Docker-Zugriff
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 1
+      POST: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    mem_limit: 64m
+
+  # führt NUR die Deploy-Befehle aus projects.json aus, nur aus dem internen Netz, nur mit DEPLOY_SECRET
+  deployer:
+    build:
+      context: .
+      dockerfile: Dockerfile.deployer
+    restart: unless-stopped
+    user: "1000:1000"
+    group_add: ["${DOCKER_GID:-982}"]
+    environment:
+      DEPLOY_SECRET: ${DEPLOY_SECRET:-}
+      HOME: ${HOME}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${HOME}:${HOME}
+    mem_limit: 256m

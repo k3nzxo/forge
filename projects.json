@@ -7,6 +7,20 @@
     "site": "https://juiced.team",
     "health": "https://juiced.team/api/health",
     "git_dir": "/projects/juiced/.git",
-    "backups": "/backups/juiced"
+    "backups": "/backups/juiced",
+    "compose": "juiced",
+    "deploy": {"dir": "~/juiced", "cmd": "git pull --ff-only && docker compose up -d --build"},
+    "rules": "Projekt: Gilden-Website juiced.team (Astro 5 in web/, FastAPI in api/). Texte stehen in web/src/i18n/*.ts, immer alle 10 Sprachen pflegen (en, de, fr, es, pt, ru, tr, pl, fi, ar). Ändert sich ein Feature, auch den Hilfe-Assistenten anpassen (api/app/help_kb.md, helproute.py, helpextra.py, helpctx.py). Zeilenenden der Dateien beibehalten. Tests: cd api && python -m pytest -q (vorher bei Bedarf pip install -r requirements.txt in einer venv). Web: cd web && npm ci && npm run build. Keine Features, die Discord oder das Spiel doppeln."
+  },
+  {
+    "key": "forge",
+    "name": "FORGE",
+    "repo": "k3nzxo/forge",
+    "branch": "main",
+    "git_dir": "/projects/forge/.git",
+    "compose": "forge",
+    "self": true,
+    "deploy": {"dir": "~/forge", "cmd": "git pull --ff-only && docker compose up -d --build forge"},
+    "rules": "Projekt: dieser Discord-Bot (Python, discord.py). Tests: python -m pytest -q. Nachrichten im Bot auf Deutsch."
   }
 ]
