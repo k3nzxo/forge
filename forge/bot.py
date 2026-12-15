@@ -1,7 +1,7 @@
-"""Forge: Kommandozentrale auf dem kenzxo.dev-Discord.
+"""Forge: the workstation on the kenzxo.dev Discord.
 
-Live-Dashboard, Commits/PRs/Issues, Live-Deploys, Störungen, Server- und Container-Status, Wochenbericht und die
-Werkstatt mit Claude-Arbeitern. Arbeitet nur auf EINEM Server (GUILD_NAME bzw. GUILD_ID)."""
+Live dashboard, control panel, task board, commits/PRs/issues, live deploys, incidents, server and container status,
+weekly report and the workshop with Claude workers. Only works on ONE server (GUILD_NAME or GUILD_ID)."""
 import asyncio
 import io
 import json
@@ -15,32 +15,38 @@ from zoneinfo import ZoneInfo
 import aiohttp
 import discord
 from discord import app_commands
-from discord.ext import tasks
+from discord.ext import tasks as loops
 
-from . import charts, checks, docker, events, gitref, ui
-from .commands import JOB_ICON, add_commands
+from . import charts, checks, docker, events, gitref, panels, ui
+from .commands import add_commands
 from .github import GitHub
 from .history import History
 from .metrics import Host
 from .state import State
-from .werkstatt import Werkstatt
+from .werkstatt import KINDS, Werkstatt
 
 log = logging.getLogger("forge")
 TZ = ZoneInfo("Europe/Berlin")
+ASSETS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets")
 
-OVERVIEW, WORKSHOP, BOTCAT = "ÜBERSICHT", "WERKSTATT", "BOT"
-OVERVIEW_CHANNELS = [("dashboard", "Alles live auf einen Blick"), ("feed", "Alles aus allen Projekten, kurz"),
-                     ("deploys", "Was gerade live geht und live gegangen ist"),
-                     ("alerts", "Seite down, Container weg, Backup fehlt, Platz knapp")]
-PROJECT_CHANNELS = [("commits", "Jeder Push auf den Hauptzweig"), ("github", "Pull Requests und Issues"),
-                    ("server", "Projekt-Status, wird laufend aktualisiert")]
-WORKSHOP_CHANNELS = [("auftraege", "Aufträge an die Claude-Arbeiter: /auftrag · /frage · /review")]
-BOT_CHANNELS = [("befehle", "/status · /commits · /deploys · /deploy · /werkstatt · /hilfe")]
-DEPLOY_TIMEOUT = 900     # so lange darf ein Deploy dauern, bis er als hängend gilt (s)
-DEPLOY_NO_RESTART = 240  # kein Container neu gebaut, Seite läuft: nach so langer Zeit als fertig melden
+# (key, name, old names, topic, read only)
+HQ = [("dashboard", "📊・dashboard", ["dashboard"], "Everything live at a glance", True),
+      ("control", "🎛・control", [], "Control panel: deploy, restart, logs, hand work to Claude workers", True),
+      ("feed", "📰・feed", ["feed"], "Everything from every project, one line each · weekly report on Mondays", True),
+      ("deploys", "🚀・deploys", ["deploys"], "What is going live and what went live", True),
+      ("alerts", "🚨・alerts", ["alerts"], "Site down, container down, backup missing, disk almost full", True)]
+PROJECT_CHANNELS = [("commits", "📝・commits", ["commits"], "Every push to the main branch", True),
+                    ("github", "🔀・pull-requests", ["github"], "Pull requests and issues", True),
+                    ("status", "📈・status", ["server"], "Project status, kept up to date", True)]
+WORKSHOP = [("jobs", "🛠・jobs", ["auftraege"], "Claude workers: one thread per job. Start one in #control or with /job", True),
+            ("board", "📋・board", [], "Task board: collect work and hand it to a worker with one click", True)]
+SYSTEM = [("commands", "⌨・commands", ["befehle"], "Slash commands · /help shows everything", False),
+          ("audit", "🧾・audit", [], "Everything Forge did on your behalf, with full output", True)]
+DEPLOY_TIMEOUT = 900     # a deploy taking longer than this counts as stuck (s)
+DEPLOY_NO_RESTART = 240  # no container rebuilt, site is up: report as done after this long
 BACKUP_MAX_H = 27
 DISK_MIN = 0.10
-VERB = {"opened": "neu", "closed": "geschlossen", "merged": "gemergt", "reopened": "wieder offen"}
+VERB = {"opened": "opened", "closed": "closed", "merged": "merged", "reopened": "reopened"}
 KIND_COLOR = {"opened": ui.GREEN, "closed": ui.RED, "merged": ui.PURPLE, "reopened": ui.GREEN}
 
 
@@ -62,7 +68,7 @@ def link_view(*links: Tuple[str, Optional[str]]) -> Optional[discord.ui.View]:
 
 
 def site_name(p: dict) -> str:
-    return (p.get("site") or p.get("health") or p["name"]).replace("https://", "").rstrip("/")
+    return (p.get("site") or p.get("health") or p.get("title") or p["name"]).replace("https://", "").rstrip("/")
 
 
 class Forge(discord.Client):
@@ -90,20 +96,29 @@ class Forge(discord.Client):
         self.docker_api = os.environ.get("DOCKER_API", "")
         self.deployer = os.environ.get("DEPLOYER_URL", "")
         self.deploying: set = set()
-        self.dash_image_at = 0.0
-        self.refresh_at = 0.0
+        self.refresh_at: Dict[str, float] = {}
         self.presence = ""
         self.tree = app_commands.CommandTree(self)
         self.werkstatt = Werkstatt(self)
+        self.werkstatt.on_change = self.workshop_changed
+        self.pending_panels: Optional[asyncio.Task] = None
+        self.background: set = set()
         self.started = False
 
-    # ------------------------------------------------------------ Start
+    # ------------------------------------------------------------ basics
     @property
     def owner_id(self) -> Optional[int]:
         oid = os.environ.get("OWNER_ID", "").strip()
         if oid.isdigit():
             return int(oid)
         return self.guild.owner_id if self.guild else None
+
+    @property
+    def icon_url(self) -> Optional[str]:
+        return self.user.display_avatar.url if self.user else None
+
+    def title(self, p: dict) -> str:
+        return p.get("title") or p["name"].title()
 
     def ours(self, guild) -> bool:
         if guild is None:
@@ -132,69 +147,137 @@ class Forge(discord.Client):
     async def on_ready(self):
         others = [g.name for g in self.guilds if not self.ours(g)]
         if others:
-            log.info("andere Server werden ignoriert: %s", ", ".join(others))
+            log.info("ignoring other servers: %s", ", ".join(others))
         guild = next((g for g in self.guilds if self.ours(g)), None)
         if guild is None:
-            log.warning("Server %r nicht gefunden: Forge macht nichts, bis er dort eingeladen ist", self.guild_id or self.guild_name)
+            log.warning("server %r not found: Forge does nothing until it is invited there", self.guild_id or self.guild_name)
             return
         self.guild = guild
         if self.started:
             return
         self.started = True
         await self.ensure_layout(guild)
-        self.tree.copy_global_to(guild=guild)      # Befehle nur auf diesem Server, nie global
+        await self.ensure_icon(guild)
+        self.tree.copy_global_to(guild=guild)      # commands only on this server, never global
         await self.tree.sync(guild=guild)
-        log.info("bereit auf %s (%s)", guild.name, guild.id)
+        log.info("ready on %s (%s)", guild.name, guild.id)
         self.werkstatt.start()
+        await self.update_panels()
         for loop in (self.github_loop, self.deploy_loop, self.monitor_loop, self.details_loop, self.weekly_loop):
             loop.start()
 
     async def on_guild_join(self, guild: discord.Guild):
         if not self.ours(guild):
-            log.info("zu fremdem Server hinzugefügt, wird ignoriert: %s", guild.name)
+            log.info("added to a foreign server, ignoring it: %s", guild.name)
 
-    def layout(self) -> List[Tuple[str, List[Tuple[str, str]]]]:
-        return ([(OVERVIEW, OVERVIEW_CHANNELS)] + [(p["name"], PROJECT_CHANNELS) for p in self.projects]
-                + [(WORKSHOP, WORKSHOP_CHANNELS), (BOTCAT, BOT_CHANNELS)])
+    # ------------------------------------------------------------ channels
+    def layout(self) -> List[Tuple[str, str, List[str], list]]:
+        return ([("hq", "⚒ HQ", ["ÜBERSICHT"], HQ)]
+                + [(p["key"], f"{p.get('emoji', '◆')} {self.title(p).upper()}", [p["name"]], PROJECT_CHANNELS) for p in self.projects]
+                + [("workshop", "🛠 WORKSHOP", ["WERKSTATT"], WORKSHOP), ("system", "🤖 SYSTEM", ["BOT"], SYSTEM)])
+
+    def overwrites(self, guild: discord.Guild) -> dict:
+        return {guild.default_role: discord.PermissionOverwrite(send_messages=False, add_reactions=False, create_public_threads=False,
+                                                                create_private_threads=False),
+                guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, embed_links=True, attach_files=True,
+                                                      read_message_history=True, create_public_threads=True,
+                                                      send_messages_in_threads=True, manage_threads=True, manage_messages=True)}
+
+    async def attempt(self, coro, what: str):
+        try:
+            return await coro
+        except discord.HTTPException as e:
+            log.warning("%s: %s", what, e)
+            return None
 
     async def ensure_layout(self, guild: discord.Guild):
-        for cat_name, chans in self.layout():
-            cat = discord.utils.find(lambda c: c.name.lower() == cat_name.lower(), guild.categories)
+        ids = self.state.data.setdefault("layout", {})
+        cats = []
+        for ck, cname, caliases, chans in self.layout():
+            cat = guild.get_channel(ids.get(ck) or 0)
+            if not isinstance(cat, discord.CategoryChannel):
+                names = {n.lower() for n in [cname] + caliases}
+                cat = discord.utils.find(lambda c: c.name.lower() in names, guild.categories)
             if cat is None:
-                cat = await guild.create_category(cat_name, reason="Forge: Aufbau")
-            for pos, (name, topic) in enumerate(chans):
-                ch = discord.utils.find(lambda c: c.name == name, cat.text_channels)
+                cat = await guild.create_category(cname, reason="Forge: setup")
+            elif cat.name != cname and ids.get(f"{ck}#name") != cname:
+                await self.attempt(cat.edit(name=cname, reason="Forge: setup"), f"rename category {cat.name}")
+            ids[ck], ids[f"{ck}#name"] = cat.id, cname
+            cats.append(cat)
+            mine = []
+            for key, name, aliases, topic, ro in chans:
+                ch = guild.get_channel(ids.get(f"{ck}/{key}") or 0)
+                if not isinstance(ch, discord.TextChannel):
+                    names = {name, *aliases}
+                    ch = discord.utils.find(lambda c: c.name in names, cat.text_channels)
                 if ch is None:
-                    ch = await cat.create_text_channel(name, topic=topic, reason="Forge: Aufbau")
-                    if pos == 0 and len(cat.text_channels) > 1:
-                        try:
-                            await ch.move(beginning=True, category=cat)
-                        except discord.HTTPException:
-                            pass
-                self.ch[(cat_name, name)] = ch
+                    ch = await self.attempt(cat.create_text_channel(name, topic=topic, overwrites=self.overwrites(guild) if ro else {},
+                                                                    reason="Forge: setup"), f"create #{name}")
+                    if ch is None:
+                        ch = await cat.create_text_channel(name, topic=topic, reason="Forge: setup")
+                else:
+                    change = {}
+                    if ch.name != name and ids.get(f"{ck}/{key}#name") != name:
+                        change["name"] = name
+                    if (ch.topic or "") != topic:
+                        change["topic"] = topic
+                    if ch.category_id != cat.id:
+                        change["category"] = cat
+                    if change:
+                        await self.attempt(ch.edit(**change, reason="Forge: setup"), f"update #{ch.name}")
+                    if ro and ch.overwrites_for(guild.default_role).send_messages is not False:
+                        await self.attempt(ch.edit(overwrites={**ch.overwrites, **self.overwrites(guild)}), f"lock #{ch.name}")
+                ids[f"{ck}/{key}"], ids[f"{ck}/{key}#name"] = ch.id, name
+                self.ch[(ck, key)] = ch
+                mine.append(ch)
+            await self.order(mine, cat)
+        await self.order(cats)
+        self.state.save()
+
+    async def order(self, chans: list, cat=None):
+        if [c.id for c in sorted(chans, key=lambda c: c.position)] == [c.id for c in chans]:
+            return
+        for n, c in enumerate(chans):
+            kw = {"beginning": True} if n == 0 else {"after": chans[n - 1]}
+            if cat is not None:
+                kw["category"] = cat
+            await self.attempt(c.move(**kw), f"move {c.name}")
+
+    async def ensure_icon(self, guild: discord.Guild):
+        path = os.path.join(ASSETS, "server.png")
+        if guild.icon is None and os.path.exists(path):
+            with open(path, "rb") as f:
+                await self.attempt(guild.edit(icon=f.read(), reason="Forge: server icon"), "server icon")
 
     def chan(self, project: Optional[dict], name: str) -> Optional[discord.TextChannel]:
-        return self.ch.get((project["name"] if project else OVERVIEW, name))
+        return self.ch.get((project["key"] if project else "hq", name))
 
-    def chan_named(self, cat: str, name: str) -> Optional[discord.TextChannel]:
+    def chan_key(self, cat: str, name: str) -> Optional[discord.TextChannel]:
         return self.ch.get((cat, name))
 
-    async def send(self, ch, content: Optional[str] = None, embed: Optional[discord.Embed] = None, view=None, file=None):
+    async def send(self, ch, content: Optional[str] = None, embed: Optional[discord.Embed] = None, view=None, file=None,
+                   ping: bool = False):
         if ch is None:
             return None
-        kw = {"content": content, "embed": embed}
+        kw = {}
+        if content is not None:
+            kw["content"] = content
+        if embed is not None:
+            kw["embed"] = embed
         if view is not None:
             kw["view"] = view
         if file is not None:
             kw["file"] = file
+        if ping:
+            kw["allowed_mentions"] = discord.AllowedMentions(users=True)
         try:
             return await ch.send(**kw)
         except discord.HTTPException as e:
-            log.warning("senden in #%s ging nicht: %s", getattr(ch, "name", "?"), e)
+            log.warning("sending to #%s failed: %s", getattr(ch, "name", "?"), e)
             return None
 
     async def edit(self, ch, mid: Optional[int], **kw):
-        """Nachricht bearbeiten. None = gibt es nicht (mehr), False = anderer Fehler."""
+        """Edit a message. None = does not exist (any more), False = other error."""
         if ch is None or not mid:
             return None
         try:
@@ -202,19 +285,37 @@ class Forge(discord.Client):
         except discord.NotFound:
             return None
         except discord.HTTPException as e:
-            log.warning("bearbeiten in #%s ging nicht: %s", ch.name, e)
+            log.warning("editing in #%s failed: %s", getattr(ch, "name", "?"), e)
             return False
+
+    async def upsert(self, ch, key: str, make_file=None, **kw):
+        """Keep one message per key up to date (state[key] = message id)."""
+        if ch is None:
+            return
+        mid = self.state.get(key)
+        if mid:
+            extra = {"attachments": [make_file()]} if make_file else {}
+            if await self.edit(ch, mid, **kw, **extra) is not None:
+                return
+        msg = await self.send(ch, file=make_file() if make_file else None, **kw)
+        if msg:
+            self.state.set(key, msg.id)
+            self.state.save()
 
     async def feed(self, text: str):
         await self.send(self.chan(None, "feed"), text[:1900])
 
-    async def alert(self, embed: discord.Embed, view=None):
-        msg = await self.send(self.chan(None, "alerts"), embed=embed, view=view)
+    async def alert(self, embed: discord.Embed, view=None, ping: bool = False):
+        mention = f"<@{self.owner_id}>" if ping and self.owner_id else None
+        msg = await self.send(self.chan(None, "alerts"), mention, embed=embed, view=view, ping=ping)
         await self.feed(embed.title or "")
         return msg
 
+    async def audit(self, text: str, embed: Optional[discord.Embed] = None):
+        return await self.send(self.chan_key("system", "audit"), text[:1900] if text else None, embed=embed)
+
     # ------------------------------------------------------------ GitHub
-    @tasks.loop(seconds=60)
+    @loops.loop(seconds=60)
     async def github_loop(self):
         for p in self.projects:
             try:
@@ -238,21 +339,21 @@ class Forge(discord.Client):
                     stats[c["sha"]] = (await self.gh.commit(repo, c["sha"])).get("stats") or {}
                 except Exception:
                     pass
-            e = discord.Embed(title=f"{n} neue{'r' if n == 1 else ''} Commit{'' if n == 1 else 's'} auf {branch}", color=ui.ORANGE,
+            e = discord.Embed(title=f"{ui.plural(n, 'new commit')} on {branch}", color=ui.ORANGE,
                               description=ui.lines_capped([commit_line(repo, c, stats.get(c["sha"])) for c in reversed(new)]))
             url = None
             if rewritten:
-                e.description = "Verlauf neu geschrieben oder sehr viele Commits, hier die neuesten:\n" + e.description
+                e.description = "History was rewritten or there are many commits, here are the newest:\n" + e.description
             else:
                 url = e.url = f"https://github.com/{repo}/compare/{before[:12]}...{new[-1]['sha'][:12]}"
             if stats:
                 add = sum(s.get("additions", 0) for s in stats.values())
                 dele = sum(s.get("deletions", 0) for s in stats.values())
-                e.add_field(name="Umfang", value=f"`+{add} −{dele}`")
-            e.set_author(name=p["name"])
+                e.add_field(name="Size", value=f"`+{add} −{dele}`")
+            e.set_author(name=self.title(p), icon_url=self.icon_url)
             e.set_footer(text=" · ".join(sorted({ui.author(c) for c in new})))
-            await self.send(self.chan(p, "commits"), embed=e, view=link_view(("Änderungen ansehen", url)))
-            await self.feed(f"📝 **{p['name']}** · {ui.plural(n, 'Commit', 'Commits')} auf `{branch}` · {ui.first_line(new[-1]['commit']['message'], 70)}")
+            await self.send(self.chan(p, "commits"), embed=e, view=link_view(("View changes", url)))
+            await self.feed(f"📝 **{self.title(p)}** · {ui.plural(n, 'commit')} on `{branch}` · {ui.first_line(new[-1]['commit']['message'], 70)}")
         for what, items, state_of, label in (("prs", await self.gh.pulls(repo), events.pr_state, "PR"),
                                              ("issues", await self.gh.issues(repo), lambda i: i["state"], "Issue")):
             changes, st[what] = events.item_changes(st.get(what), items, state_of)
@@ -261,13 +362,13 @@ class Forge(discord.Client):
                                   url=it["html_url"], color=KIND_COLOR[kind])
                 if kind == "opened" and it.get("body"):
                     e.description = it["body"][:300]
-                e.set_author(name=p["name"])
+                e.set_author(name=self.title(p), icon_url=self.icon_url)
                 e.set_footer(text=(it.get("user") or {}).get("login", ""))
                 await self.send(self.chan(p, "github"), embed=e)
                 icon = "🟣" if kind == "merged" else ("🔀" if label == "PR" else "🐞")
-                await self.feed(f"{icon} **{p['name']}** · {label} #{it['number']} {VERB[kind]}: {ui.first_line(it['title'], 80)}")
+                await self.feed(f"{icon} **{self.title(p)}** · {label} #{it['number']} {VERB[kind]}: {ui.first_line(it['title'], 80)}")
 
-    # ------------------------------------------------------------ Erreichbarkeit
+    # ------------------------------------------------------------ reachability
     async def check_health(self, p: dict) -> Tuple[bool, int, str]:
         t0 = time.monotonic()
         try:
@@ -277,32 +378,33 @@ class Forge(discord.Client):
         except Exception as e:
             return False, int((time.monotonic() - t0) * 1000), type(e).__name__
 
-    # ------------------------------------------------------------ Deploys (live)
-    @tasks.loop(seconds=15)
+    # ------------------------------------------------------------ deploys (live)
+    @loops.loop(seconds=15)
     async def deploy_loop(self):
         for p in self.projects:
             try:
                 await self.check_deploy(p)
             except Exception as e:
-                log.warning("[%s] Deploy: %s", p["key"], e)
+                log.warning("[%s] deploy: %s", p["key"], e)
         self.state.save()
 
     def deploy_embed(self, p: dict, pend: dict, phase: str, took: Optional[float] = None) -> discord.Embed:
         repo, new = p["repo"], pend["sha"]
         e = discord.Embed(color={"run": ui.YELLOW, "ok": ui.GREEN, "fail": ui.RED}[phase], url=p.get("site"))
-        e.title = {"run": f"🔨 {p['name']} wird deployed …", "ok": f"🚀 {p['name']} ist live",
-                   "fail": f"⚠️ {p['name']}: Deploy hängt"}[phase]
+        e.title = {"run": f"🔨 Deploying {self.title(p)} …", "ok": f"🚀 {self.title(p)} is live",
+                   "fail": f"⚠️ {self.title(p)}: deploy is stuck"}[phase]
         lines = pend.get("lines") or [f"{ui.commit_link(repo, new)} {pend.get('msg', '')}"]
         e.description = ui.lines_capped(lines, 3000)
-        e.add_field(name="Stand", value=f"`{pend['old'][:7]}` → {ui.commit_link(repo, new)}")
+        e.add_field(name="Version", value=f"`{pend['old'][:7]}` → {ui.commit_link(repo, new)}")
         if phase == "run":
-            e.add_field(name="Läuft seit", value=ui.ts(pend["since"]))
+            e.add_field(name="Started", value=ui.ts(pend["since"]))
         else:
-            e.add_field(name="Dauer", value=ui.dur(took or 0))
+            e.add_field(name="Took", value=ui.dur(took or 0))
         if pend.get("n"):
-            e.add_field(name="Änderungen", value=f"[{ui.plural(pend['n'], 'Commit', 'Commits')}](https://github.com/{repo}/compare/{pend['old'][:12]}...{new[:12]})")
+            e.add_field(name="Changes", value=f"[{ui.plural(pend['n'], 'commit')}](https://github.com/{repo}/compare/{pend['old'][:12]}...{new[:12]})")
         if phase == "fail":
             e.add_field(name="Problem", value=pend.get("why") or "–", inline=False)
+        e.set_author(name=self.title(p), icon_url=self.icon_url)
         return e
 
     async def check_deploy(self, p: dict):
@@ -326,21 +428,22 @@ class Forge(discord.Client):
         pend["why"] = why
         took = now - pend["since"]
         compare = f"https://github.com/{p['repo']}/compare/{pend['old'][:12]}...{sha[:12]}" if pend.get("n") else None
-        view = link_view(("Seite öffnen", p.get("site")), ("Änderungen", compare))
+        view = link_view(("Open site", p.get("site")), ("Changes", compare))
         ch = self.chan(None, "deploys")
         e = self.deploy_embed(p, pend, "ok" if ok else "fail", took)
         if await self.edit(ch, pend.get("msg_id"), embed=e, view=view) is None:
             await self.send(ch, embed=e, view=view)
         if ok:
-            await self.feed(f"🚀 **{p['name']}** ist live auf `{sha[:7]}` · {ui.dur(took)} · {pend.get('msg', '')}")
+            await self.feed(f"🚀 **{self.title(p)}** is live on `{sha[:7]}` · {ui.dur(took)} · {pend.get('msg', '')}")
         else:
-            await self.alert(discord.Embed(title=f"⚠️ {p['name']}: Deploy hängt", color=ui.RED, description=why))
+            await self.alert(discord.Embed(title=f"⚠️ {self.title(p)}: deploy is stuck", color=ui.RED, description=why), ping=True)
         hist = st.setdefault("deploys", [])
         hist.insert(0, {"sha": sha, "at": now, "n": pend.get("n", 0), "msg": pend.get("msg", ""), "ok": ok, "took": round(took)})
         del hist[30:]
         st["deployed"] = {"sha": sha, "at": now}
         st.pop("pending", None)
         self.deploying.discard(p["key"])
+        self.schedule_panels()
 
     async def start_deploy(self, p: dict, old: str, new: str, now: float) -> dict:
         repo = p["repo"]
@@ -349,25 +452,25 @@ class Forge(discord.Client):
             cmp = await self.gh.compare(repo, old, new)
             commits = (cmp or {}).get("commits") or []
             if (cmp or {}).get("status") == "behind":
-                pend["lines"] = ["Zurück auf einen älteren Stand."]
+                pend["lines"] = ["Back to an older version."]
             elif commits:
                 pend["n"] = len(commits)
                 pend["lines"] = [commit_line(repo, c) for c in reversed(commits)]
             msg = commits[-1]["commit"]["message"] if commits else (await self.gh.commit(repo, new))["commit"]["message"]
             pend["msg"] = ui.first_line(msg, 120)
         except Exception as e:
-            log.warning("[%s] Vergleich %s..%s: %s", p["key"], old[:7], new[:7], e)
+            log.warning("[%s] compare %s..%s: %s", p["key"], old[:7], new[:7], e)
         self.deploying.add(p["key"])
         if not p.get("self"):
             m = await self.send(self.chan(None, "deploys"), embed=self.deploy_embed(p, pend, "run"))
             pend["msg_id"] = m.id if m else None
-            await self.feed(f"🔨 **{p['name']}** wird deployed · `{new[:7]}` · {pend['msg']}")
+            await self.feed(f"🔨 Deploying **{self.title(p)}** · `{new[:7]}` · {pend['msg']}")
         return pend
 
     async def deploy_done(self, p: dict, pend: dict, now: float) -> Tuple[Optional[bool], str]:
-        """(True = fertig, False = hängt, None = läuft noch; Grund)."""
+        """(True = done, False = stuck, None = still running; reason)."""
         if p.get("self"):
-            return True, ""                  # Forge läuft schon mit dem neuen Stand
+            return True, ""                  # Forge already runs the new version
         age = now - pend["since"]
         ok = True
         if p.get("health"):
@@ -379,20 +482,20 @@ class Forge(discord.Client):
             if rebuilt and ok and clean:
                 return True, ""
             if not rebuilt and ok and age > DEPLOY_NO_RESTART:
-                return True, ""              # nur Dateien geholt, kein Container neu gebaut
+                return True, ""              # only files pulled, no container rebuilt
         elif ok and age > 45:
             return True, ""
         if age > DEPLOY_TIMEOUT:
-            return False, "Seite antwortet nicht" if not ok else "Container laufen nicht sauber"
+            return False, "Site does not respond" if not ok else "Containers are not running cleanly"
         return None, ""
 
-    # ------------------------------------------------------------ Überwachung (jede Minute)
-    @tasks.loop(seconds=60)
+    # ------------------------------------------------------------ monitoring (every minute)
+    @loops.loop(seconds=60)
     async def monitor_loop(self):
         now = time.time()
         try:
             cpu, mem = self.host.cpu(), self.host.mem()
-            self.host_now = {"cpu": cpu, "mem": mem, "load": self.host.load(), "uptime": self.host.uptime()}
+            self.host_now = {"cpu": cpu, "mem": mem, "load": self.host.load(), "uptime": self.host.uptime(), "cores": self.host.cores()}
             self.history.add_host(now, cpu, None if not mem else 100 * mem[0] / mem[1])
             for p in self.projects:
                 if p.get("health"):
@@ -402,9 +505,9 @@ class Forge(discord.Client):
             self.history.prune(now)
             await asyncio.to_thread(self.history.save)
             await self.update_presence()
-            await self.update_dashboard(image=now - self.dash_image_at > 300)
+            await self.update_dashboard()
         except Exception:
-            log.exception("Überwachung")
+            log.exception("monitoring")
         self.state.save()
 
     async def watch_site(self, p: dict, now: float):
@@ -417,23 +520,25 @@ class Forge(discord.Client):
         inc = st.get("incident")
         alerts = self.chan(None, "alerts")
         if ev == "down" and not inc:
-            e = discord.Embed(title=f"🔴 {site} antwortet nicht", color=ui.RED, url=p.get("site"),
-                              description=f"**{h.last_error}** · seit {ui.ts(h.down_since)}\nWird jede Minute neu geprüft.")
-            msg = await self.alert(e, view=link_view(("Seite öffnen", p.get("site"))))
+            e = discord.Embed(title=f"🔴 {site} is down", color=ui.RED, url=p.get("site"),
+                              description=f"**{h.last_error}** · since {ui.ts(h.down_since)}\nChecked again every minute.")
+            msg = await self.alert(e, view=link_view(("Open site", p.get("site"))), ping=True)
             st["incident"] = {"msg": msg.id if msg else None, "since": h.down_since, "error": h.last_error}
+            self.schedule_panels()
         elif inc and not ok:
             await self.edit(alerts, inc.get("msg"), embed=discord.Embed(
-                title=f"🔴 {site} antwortet nicht", color=ui.RED, url=p.get("site"),
-                description=f"**{h.last_error}** · seit {ui.ts(inc['since'])} ({ui.dur(now - inc['since'])})\nWird jede Minute neu geprüft."))
+                title=f"🔴 {site} is down", color=ui.RED, url=p.get("site"),
+                description=f"**{h.last_error}** · since {ui.ts(inc['since'])} ({ui.dur(now - inc['since'])})\nChecked again every minute."))
         elif inc and ok:
             took = now - inc["since"]
-            e = discord.Embed(title=f"✅ {site} ist wieder erreichbar", color=ui.GREEN, url=p.get("site"),
-                              description=f"war {ui.dur(took)} weg ({inc.get('error')}) · wieder da seit {ui.ts(now)}")
-            await self.edit(alerts, inc.get("msg"), embed=e, view=None)
-            await self.feed(f"✅ **{site}** ist wieder erreichbar (war {ui.dur(took)} weg)")
+            e = discord.Embed(title=f"✅ {site} is back up", color=ui.GREEN, url=p.get("site"),
+                              description=f"was down for {ui.dur(took)} ({inc.get('error')}) · back since {ui.ts(now)}")
+            await self.edit(alerts, inc.get("msg"), content="", embed=e, view=None)
+            await self.feed(f"✅ **{site}** is back up (was down for {ui.dur(took)})")
             st.setdefault("incidents", []).insert(0, {"since": inc["since"], "took": round(took), "error": inc.get("error")})
             del st["incidents"][50:]
             st.pop("incident", None)
+            self.schedule_panels()
 
     async def watch_containers(self):
         if self.containers is None:
@@ -451,182 +556,277 @@ class Forge(discord.Client):
                 self.cbad[name] = self.cbad.get(name, 0) + 1
                 if self.cbad[name] == 2 and name not in alerted:
                     alerted[name] = time.time()
-                    await self.alert(discord.Embed(title=f"🔴 Container {name} läuft nicht sauber", color=ui.RED,
-                                                   description=f"`{c['status'] or c['state']}`"))
+                    await self.alert(discord.Embed(title=f"🔴 Container {name} is not running cleanly", color=ui.RED,
+                                                   description=f"`{c['status'] or c['state']}`\nLogs and restart: #control → Containers"),
+                                     ping=True)
             elif not docker.bad(c):
                 self.cbad.pop(name, None)
                 if name in alerted:
                     alerted.pop(name)
-                    await self.alert(discord.Embed(title=f"✅ Container {name} läuft wieder", color=ui.GREEN, description=f"`{c['status']}`"))
-        for name in [n for n in alerted if n not in seen]:      # Container gibt es nicht mehr: Warnung vergessen
+                    await self.alert(discord.Embed(title=f"✅ Container {name} is running again", color=ui.GREEN, description=f"`{c['status']}`"))
+        for name in [n for n in alerted if n not in seen]:      # container is gone: forget the warning
             alerted.pop(name)
 
     async def update_presence(self):
         bad = [p for p in self.projects if p.get("health") and self.state.project(p["key"]).get("incident")]
         first = next((p for p in self.projects if p.get("health")), None)
         if bad:
-            text = f"🔴 {site_name(bad[0])} down"
+            text = f"🔴 {site_name(bad[0])} is down"
         elif self.werkstatt.current:
-            text = f"🛠️ arbeitet an #{self.werkstatt.current}"
+            text = f"🛠️ working on job #{self.werkstatt.current}"
         elif self.deploying:
-            text = f"🔨 deployt {', '.join(self.by_key[k]['name'].title() for k in self.deploying)}"
+            text = f"🔨 deploying {', '.join(self.title(self.by_key[k]) for k in self.deploying)}"
         elif first and first["key"] in self.last_health:
             text = f"🟢 {site_name(first)} · {self.last_health[first['key']][1]} ms"
         else:
-            text = "⚒️ bereit"
+            text = "⚒️ ready"
         if text != self.presence:
             self.presence = text
             await self.change_presence(activity=discord.CustomActivity(name=text))
 
-    # ------------------------------------------------------------ Dashboard
+    # ------------------------------------------------------------ status texts
     def problems(self) -> List[str]:
         out = []
         for p in self.projects:
             if p.get("health") and self.state.project(p["key"]).get("incident"):
-                out.append(f"{site_name(p)} antwortet nicht")
+                out.append(f"{site_name(p)} is down")
             if p.get("backups"):
                 b = checks.newest_backup(p["backups"])
                 if b is None or (time.time() - b[1]) / 3600 > BACKUP_MAX_H:
-                    out.append(f"Backup {p['name'].title()} fehlt")
-        out += [f"Container {name}" for name in self.state.data.get("container_alerts", {})]
+                    out.append(f"{self.title(p)} backup is missing")
+        out += [f"Container {name} is not running" for name in self.state.data.get("container_alerts", {})]
         return out
 
-    def project_field(self, p: dict) -> Tuple[str, str]:
+    def overall(self) -> Tuple[str, str, List[str]]:
+        probs = self.problems()
+        if probs:
+            return "down", probs[0] if len(probs) == 1 else ui.plural(len(probs), "problem"), probs if len(probs) > 1 else []
+        if self.deploying:
+            return "busy", "Deploying " + ", ".join(self.title(self.by_key[k]) for k in self.deploying), []
+        return "ok", "All systems operational", []
+
+    def project_line(self, p: dict) -> str:
         st, now, repo = self.state.project(p["key"]), time.time(), p["repo"]
-        lines = []
-        if p.get("health"):
+        parts = []
+        if p["key"] in self.deploying:
+            parts.append("🔨 **Deploying**")
+        elif p.get("health"):
             lh = self.last_health.get(p["key"])
-            state = "⚪ –" if not lh else (f"🟢 **{lh[1]} ms**" if lh[0] else f"🔴 **{lh[2]}**")
-            if p["key"] in self.deploying:
-                state = "🔨 **Deploy läuft**"
-            up24, up7 = self.history.uptime(p["key"], now - 86400), self.history.uptime(p["key"], now - 7 * 86400)
-            lines.append(state)
-            if up24 is not None:
-                lines.append(f"📶 24 h {up24:.2f} % · 7 T {up7:.2f} %")
-        elif p["key"] in self.deploying:
-            lines.append("🔨 **Deploy läuft**")
+            inc = st.get("incident")
+            if inc:
+                parts.append(f"🔴 **Down** for {ui.dur(now - inc['since'])} · {inc.get('error')}")
+            elif lh:
+                parts.append(f"🟢 **Online** · {lh[1]} ms" if lh[0] else f"🟡 **{lh[2]}**")
+            else:
+                parts.append("⚪ checking …")
+            up = self.history.uptime(p["key"], now - 86400)
+            if up is not None and not inc:
+                parts.append(f"{up:.2f} % (24h)")
+        else:
+            parts.append("🟢 **Running**")
+        if self.containers is not None and p.get("compose"):
+            cs = [c for c in self.containers if c["project"] == p["compose"]]
+            if cs:
+                ok = sum(not docker.bad(c) for c in cs)
+                parts.append(f"📦 {ok}/{len(cs)} up")
+        sub = []
         live = st.get("deployed")
         if live:
-            lines.append(f"🚀 {ui.commit_link(repo, live['sha'])} {ui.ts(live['at'])}")
+            sub.append(f"live `{live['sha'][:7]}` {ui.ts(live['at'])}")
         act = st.get("activity")
         if act:
-            lines.append(f"📈 heute {act['today']} · 7 T {act['week']} Commits")
+            sub.append(f"{act['today']} commits today · {act['week']} this week")
         prs = sum(v == "open" for v in (st.get("prs") or {}).values())
         if prs:
-            lines.append(f"🔀 [{ui.plural(prs, 'offener PR', 'offene PRs')}](https://github.com/{repo}/pulls)")
-        name = f"🌐 {site_name(p)}" if p.get("site") else f"⚒️ {p['name'].title()}"
-        return name, "\n".join(lines) or "–"
+            sub.append(f"[{ui.plural(prs, 'open PR')}](https://github.com/{repo}/pulls)")
+        return " · ".join(parts) + ("\n-# " + " · ".join(sub) if sub else "")
 
-    def server_field(self) -> str:
-        h = self.host_now
-        lines = []
+    def dashboard_lines(self) -> str:
+        lines = [f"{p.get('emoji', '◆')} **{self.title(p)}** · {self.project_line(p).split(chr(10))[0]}" for p in self.projects]
+        h, srv = self.host_now, []
         if h.get("cpu") is not None:
-            lines.append(f"CPU `{ui.bar(h['cpu'] / 100)}` {h['cpu']:.0f} %")
+            srv.append(f"CPU {h['cpu']:.0f} %")
+        if h.get("mem"):
+            srv.append(f"RAM {ui.gb(h['mem'][0])} / {ui.gb(h['mem'][1])}")
+        if (d := self.disk()):
+            srv.append(f"{ui.gb(d[0])} free")
+        if h.get("load"):
+            srv.append(f"load {h['load'][0]:.2f}")
+        if srv:
+            lines.append("🖥️ **Server** · " + " · ".join(srv))
+        lines.append("🛠️ **Workshop** · " + self.workshop_summary())
+        return "\n".join(lines)
+
+    def disk(self) -> Optional[Tuple[int, int]]:
+        return next((x for x in (checks.disk(p["git_dir"]) for p in self.projects if p.get("git_dir")) if x), None)
+
+    def workshop_summary(self) -> str:
+        if (prob := self.werkstatt.problem()):
+            return f"not set up ({prob})"
+        running, queued = self.werkstatt.counts()
+        if not running and not queued:
+            return "idle"
+        s = f"{running} working · {queued} queued"
+        if self.werkstatt.current and (j := self.werkstatt.jobs.get(self.werkstatt.current)):
+            s += f" · now: <#{j['thread']}>"
+        return s
+
+    def workshop_text(self) -> str:
+        lines = ["### 🛠️ Workshop", self.workshop_summary()]
+        for j in self.werkstatt.recent(5):
+            p = self.by_key.get(j["project"])
+            lines.append(f"-# {panels.JOB_STATUS.get(j['status'], j['status'])} · **#{j['id']}** <#{j['thread']}>"
+                         + (f" · {self.title(p)}" if p else "") + (f" · [PR #{j['pr']}]({j['pr_url']})" if j.get("pr") else ""))
+        if len(lines) == 2:
+            lines.append("-# No jobs yet. Press **Job** above or use `/job`.")
+        return "\n".join(lines)
+
+    # ------------------------------------------------------------ dashboard image
+    def board_data(self) -> dict:
+        now = time.time()
+        jobs = self.werkstatt.jobs.values()
+        projects = []
+        for p in self.projects:
+            key, st = p["key"], self.state.project(p["key"])
+            act, live = st.get("activity") or {}, st.get("deployed")
+            prs = sum(v == "open" for v in (st.get("prs") or {}).values())
+            d = {"name": self.title(p)}
+            deploying = key in self.deploying
+            if p.get("health"):
+                lh, inc = self.last_health.get(key), st.get("incident")
+                if deploying:
+                    d["state"], d["state_text"] = "busy", "DEPLOYING"
+                elif inc:
+                    d["state"], d["state_text"] = "down", "DOWN"
+                elif lh and not lh[0]:
+                    d["state"], d["state_text"] = "warn", "FAILING"
+                else:
+                    d["state"], d["state_text"] = "ok", "ONLINE" if lh else "CHECKING"
+                if lh and lh[0]:
+                    d["ms"] = lh[1]
+                    d["spark"] = [ms for _, ms in self.history.since(key, now - 7200)]
+                else:
+                    d["big"] = "DOWN" if inc else "–"
+                    d["big_label"] = (lh[2] if lh else "waiting for the first check") + (f" · {ui.dur(now - inc['since'])}" if inc else "")
+                up24, up7 = self.history.uptime(key, now - 86400), self.history.uptime(key, now - 7 * 86400)
+                d["stats"] = [(f"{up24:.2f} %" if up24 is not None else "–", "uptime 24h"),
+                              (f"{up7:.2f} %" if up7 is not None else "–", "uptime 7d"),
+                              (f"{act.get('today', 0)} / {act.get('week', 0)}", "commits today / 7d")]
+                foot = [f"Live {live['sha'][:7]} · deployed {ui.dur(now - live['at'])} ago" if live else p["repo"]]
+                if prs:
+                    foot.append(ui.plural(prs, "open PR"))
+                d["footer"] = " · ".join(foot)
+            else:
+                working = any(j["status"] == "running" and j["project"] == key for j in jobs)
+                d["state"], d["state_text"] = ("busy", "DEPLOYING") if deploying else (("busy", "WORKING") if working else ("ok", "RUNNING"))
+                d["big"] = live["sha"][:7] if live else "–"
+                d["big_label"] = f"live for {ui.dur(now - live['at'])}" if live else "live version"
+                d["stats"] = [(str(act.get("today", 0)), "commits today"), (str(act.get("week", 0)), "commits 7d"), (str(prs), "open PRs")]
+                d["footer"] = p["repo"]
+            projects.append(d)
+        h = self.host_now
+        server = {"footer": ""}
+        if h.get("cpu") is not None:
+            server.update(cpu_frac=h["cpu"] / 100, cpu_text=f"{h['cpu']:.0f}%")
+        foot = []
         if h.get("mem"):
             u, t = h["mem"]
-            lines.append(f"RAM `{ui.bar(u / t)}` {ui.gb(u)}")
-        d = next((x for x in (checks.disk(p["git_dir"]) for p in self.projects if p.get("git_dir")) if x), None)
-        if d:
-            lines.append(f"Disk `{ui.bar(1 - d[0] / d[1])}` {ui.gb(d[0])} frei")
-        extra = []
+            server.update(ram_frac=u / t, ram_text=f"{100 * u / t:.0f}%")
+            foot.append(f"RAM {ui.gb(u)} / {ui.gb(t)}")
+        if (dk := self.disk()):
+            server.update(disk_frac=1 - dk[0] / dk[1], disk_text=f"{100 * (1 - dk[0] / dk[1]):.0f}%")
+            foot.append(f"{ui.gb(dk[0])} free")
         if h.get("load"):
-            extra.append(f"Load {h['load'][0]:.2f}")
+            foot.append(f"load {h['load'][0]:.2f}")
         if h.get("uptime"):
-            extra.append(f"an seit {ui.dur(h['uptime'])}")
-        if extra:
-            lines.append(" · ".join(extra))
-        return "\n".join(lines) or "–"
-
-    def container_field(self) -> Optional[str]:
-        if self.containers is None:
-            return None
-        lines = []
-        for proj, cs in docker.group(self.containers).items():
-            ok = sum(not docker.bad(c) for c in cs)
-            bad = [c["service"] for c in cs if docker.bad(c)]
-            lines.append(f"{'🟢' if ok == len(cs) else '🔴'} **{proj}** {ok}/{len(cs)}" + (f" · ⚠️ {', '.join(bad)}" if bad else ""))
-        return "\n".join(lines[:12]) or "–"
-
-    def backup_field(self) -> Optional[str]:
-        lines = []
-        for p in self.projects:
-            if not p.get("backups"):
-                continue
-            b = checks.newest_backup(p["backups"])
-            if b is None:
-                lines.append(f"⚠️ {p['name'].title()}: keins gefunden")
-                continue
-            age_h = (time.time() - b[1]) / 3600
-            line = f"{'🟢' if age_h <= BACKUP_MAX_H else '⚠️'} {p['name'].title()} {ui.ts(b[1])}"
-            if d := checks.disk(p["backups"]):
-                line += f"\nBox {ui.gb(d[0])} frei"
-            lines.append(line)
-        return "\n".join(lines) or None
-
-    def workshop_field(self) -> str:
-        if self.werkstatt.problem():
-            return "⚪ noch nicht eingerichtet"
+            foot.append(f"up {ui.dur(h['uptime'])}")
+        server["footer"] = " · ".join(foot)
+        known = {p.get("compose") for p in self.projects if p.get("compose")}
+        cs = None
+        if self.containers is not None:
+            cs = sorted(({"name": f"{c['project']}/{c['service']}", "ok": not docker.bad(c),
+                          "note": docker.uptime_text(c["status"]) if not docker.bad(c) else (c["status"] or c["state"])[:18]}
+                         for c in self.containers if c["project"] in known), key=lambda x: (x["ok"], x["name"]))
         running, queued = self.werkstatt.counts()
-        jobs = sorted(self.werkstatt.jobs.values(), key=lambda j: int(j["id"]), reverse=True)[:3]
-        head = f"{'🔄' if running else '💤'} {running} läuft · {queued} wartet"
-        return "\n".join([head] + [f"{JOB_ICON.get(j['status'], '·')} <#{j['thread']}>" for j in jobs])
+        kind, label, _ = self.overall()
+        return {"status": (kind, label), "title": self.guild.name if self.guild else "kenzxo.dev", "now": now,
+                "projects": projects, "server": server,
+                "health": {p["key"]: (site_name(p), self.history.since(p["key"], now - 86400)) for p in self.projects if p.get("health")},
+                "host": self.history.host, "containers": cs,
+                "jobs": {"ready": not self.werkstatt.problem(), "running": running, "queued": queued,
+                         "recent": [(j["id"], ui.first_line(j["prompt"], 60), j["status"]) for j in self.werkstatt.recent(4)]}}
 
-    def dashboard_embed(self) -> discord.Embed:
-        probs = self.problems()
-        deploying = [self.by_key[k]["name"].title() for k in self.deploying]
-        if probs:
-            color, head = ui.RED, f"🔴 **{ui.plural(len(probs), 'Problem', 'Probleme')}**: " + " · ".join(probs)
-        elif deploying:
-            color, head = ui.YELLOW, f"🔨 **Deploy läuft**: {', '.join(deploying)}"
-        else:
-            color, head = ui.GREEN, "🟢 **Alles läuft**"
-        e = discord.Embed(title="⚒️ kenzxo.dev · Live", color=color, description=f"{head}\nStand {ui.ts(time.time())}")
-        for p in self.projects:
-            name, value = self.project_field(p)
-            e.add_field(name=name, value=value, inline=True)
-        e.add_field(name="🖥️ Server", value=self.server_field(), inline=True)
-        if (c := self.container_field()) is not None:
-            e.add_field(name="📦 Container", value=c, inline=True)
-        if (b := self.backup_field()):
-            e.add_field(name="💾 Backups", value=b, inline=True)
-        e.add_field(name="🛠️ Werkstatt", value=self.workshop_field(), inline=True)
-        e.set_image(url="attachment://dashboard.png")
-        e.set_footer(text="Jede Minute aktualisiert · Diagramm alle 5 Minuten")
-        return e
-
-    def dashboard_view(self) -> discord.ui.View:
-        v = discord.ui.View(timeout=None)
-        v.add_item(discord.ui.Button(label="Aktualisieren", emoji="🔄", style=discord.ButtonStyle.secondary, custom_id="forge:refresh:dash"))
-        for p in self.projects:
-            if p.get("site"):
-                v.add_item(discord.ui.Button(label=site_name(p), url=p["site"]))
-        return v
-
-    def dashboard_png(self) -> bytes:
-        now = time.time()
-        health = {p["key"]: (site_name(p), self.history.since(p["key"], now - 86400)) for p in self.projects if p.get("health")}
-        return charts.dashboard(health, self.history.host, now)
-
-    async def update_dashboard(self, image: bool = False):
+    async def update_dashboard(self):
         ch = self.chan(None, "dashboard")
         if ch is None:
             return
-        e, view = self.dashboard_embed(), self.dashboard_view()
-        mid = self.state.get("dash_msg")
-        if mid and not image:
-            if await self.edit(ch, mid, embed=e, view=view) is not None:
-                return
-            mid = None
-        png = await asyncio.to_thread(self.dashboard_png)
-        self.dash_image_at = time.time()
-        if mid and await self.edit(ch, mid, embed=e, view=view, attachments=[discord.File(io.BytesIO(png), "dashboard.png")]) is not None:
-            return
-        msg = await self.send(ch, embed=e, view=view, file=discord.File(io.BytesIO(png), "dashboard.png"))
-        if msg:
-            self.state.set("dash_msg", msg.id)
+        old = self.state.data.pop("dash_msg", None)          # old embed dashboard: replace with the new layout
+        if old:
+            try:
+                await ch.get_partial_message(old).delete()
+            except discord.HTTPException:
+                pass
+        png = await asyncio.to_thread(charts.board, self.board_data())
+        fname = f"board-{int(time.time())}.png"
+        await self.upsert(ch, "dash_v2", make_file=lambda: discord.File(io.BytesIO(png), fname), view=panels.dashboard(self, fname))
 
-    # ------------------------------------------------------------ Projekt-Details (alle 10 Minuten)
-    @tasks.loop(minutes=10)
+    async def update_panels(self):
+        try:
+            await self.upsert(self.chan(None, "control"), "panel_msg", view=panels.control(self))
+            await self.upsert(self.chan_key("workshop", "board"), "board_msg", view=panels.board(self))
+        except Exception:
+            log.exception("panels")
+
+    def schedule_panels(self, delay: float = 2.0):
+        """Redraw control panel and task board soon (several changes in a row = one edit)."""
+        if self.pending_panels and not self.pending_panels.done():
+            return
+
+        async def later():
+            await asyncio.sleep(delay)
+            await self.update_panels()
+        try:
+            self.pending_panels = asyncio.get_running_loop().create_task(later())
+        except RuntimeError:
+            pass
+
+    # ------------------------------------------------------------ tasks (board)
+    @property
+    def tasks(self) -> Dict[str, dict]:
+        return self.state.data.setdefault("tasks", {})
+
+    def add_task(self, key: str, text: str, by) -> dict:
+        tid = str(int(self.state.get("task_seq", 0)) + 1)
+        self.state.set("task_seq", int(tid))
+        t = {"id": tid, "project": key, "text": text, "status": "open", "created": time.time(), "by": by.id, "job": None}
+        self.tasks[tid] = t
+        self.state.save()
+        self.schedule_panels(0.5)
+        return t
+
+    def sync_tasks(self):
+        for t in self.tasks.values():
+            job = self.werkstatt.jobs.get(str(t.get("job") or ""))
+            if not job:
+                continue
+            if job["status"] == "merged" and t["status"] != "done":
+                t["status"], t["done_at"] = "done", time.time()
+            elif job["status"] == "dropped" and t["status"] == "doing":
+                t["status"], t["job"] = "open", None
+            elif job["status"] in ("queued", "running", "done", "answered") and t["status"] == "open":
+                t["status"] = "doing"
+
+    async def workshop_changed(self):
+        self.sync_tasks()
+        self.state.save()
+        self.schedule_panels()
+        try:
+            await self.update_presence()
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------ project details (every 10 minutes)
+    @loops.loop(minutes=10)
     async def details_loop(self):
         for p in self.projects:
             try:
@@ -634,7 +834,8 @@ class Forge(discord.Client):
                 await self.update_project_status(p)
                 await self.check_alerts(p)
             except Exception as e:
-                log.warning("[%s] Details: %s", p["key"], e)
+                log.warning("[%s] details: %s", p["key"], e)
+        await self.update_panels()
         self.state.save()
 
     async def update_activity(self, p: dict):
@@ -653,44 +854,43 @@ class Forge(discord.Client):
 
     def project_embed(self, p: dict) -> discord.Embed:
         st, repo, now = self.state.project(p["key"]), p["repo"], time.time()
-        e = discord.Embed(title=f"{p['name']} · Status", url=p.get("site") or f"https://github.com/{repo}", color=ui.ORANGE)
-        name, value = self.project_field(p)
-        e.add_field(name=name, value=value, inline=False)
+        e = discord.Embed(title=f"{p.get('emoji', '◆')} {self.title(p)}", url=p.get("site") or f"https://github.com/{repo}",
+                          color=ui.ORANGE, description=self.project_line(p))
         hist = st.get("deploys") or []
         if hist:
-            e.add_field(name="🚀 Letzte Deploys", inline=False, value=ui.lines_capped(
+            e.add_field(name="🚀 Recent deploys", inline=False, value=ui.lines_capped(
                 [f"{'✅' if d.get('ok', True) else '⚠️'} {ui.commit_link(repo, d['sha'])} {ui.first_line(d['msg'], 60)} · {ui.ts(d['at'])}"
                  + (f" · {ui.dur(d['took'])}" if d.get("took") else "") for d in hist[:5]], 1000))
         if p.get("health"):
             incs = st.get("incidents") or []
             avg = self.history.avg_ms(p["key"], now - 86400)
-            e.add_field(name="📶 Erreichbarkeit", inline=True, value=(f"Ø {avg:.0f} ms (24 h)\n" if avg else "")
-                        + (f"letzte Störung {ui.ts(incs[0]['since'])} ({ui.dur(incs[0]['took'])})" if incs else "keine Störung bisher"))
+            e.add_field(name="📶 Reachability", inline=True, value=(f"avg {avg:.0f} ms (24h)\n" if avg else "")
+                        + (f"last incident {ui.ts(incs[0]['since'])} ({ui.dur(incs[0]['took'])})" if incs else "no incident yet"))
         if self.containers is not None and p.get("compose"):
             cs = [c for c in self.containers if c["project"] == p["compose"]]
             if cs:
-                e.add_field(name="📦 Container", inline=True, value="\n".join(
+                e.add_field(name="📦 Containers", inline=True, value="\n".join(
                     f"{docker.icon(c)} {c['service']} · {docker.uptime_text(c['status'])}" for c in cs)[:1024])
         if p.get("backups"):
             b = checks.newest_backup(p["backups"])
-            e.add_field(name="💾 Backup", inline=True, value="⚠️ keins gefunden" if not b else f"{b[0]}\n{ui.ts(b[1])}")
+            e.add_field(name="💾 Backup", inline=True, value="⚠️ none found" if not b else f"{b[0]}\n{ui.ts(b[1])}")
         prs = sum(v == "open" for v in (st.get("prs") or {}).values())
         iss = sum(v == "open" for v in (st.get("issues") or {}).values())
-        e.add_field(name="🐙 GitHub", inline=True, value=f"[{ui.plural(prs, 'offener PR', 'offene PRs')}](https://github.com/{repo}/pulls)\n"
-                                                         f"[{ui.plural(iss, 'offenes Issue', 'offene Issues')}](https://github.com/{repo}/issues)")
+        e.add_field(name="🐙 GitHub", inline=True, value=f"[{ui.plural(prs, 'open PR')}](https://github.com/{repo}/pulls)\n"
+                                                         f"[{ui.plural(iss, 'open issue')}](https://github.com/{repo}/issues)")
         if st.get("heat"):
-            e.set_image(url="attachment://aktivitaet.png")
-        e.set_footer(text="Alle 10 Minuten aktualisiert")
+            e.set_image(url="attachment://activity.png")
+        e.set_footer(text="Updated every 10 minutes")
         e.timestamp = discord.utils.utcnow()
         return e
 
     async def update_project_status(self, p: dict):
-        ch, st = self.chan(p, "server"), self.state.project(p["key"])
+        ch, st = self.chan(p, "status"), self.state.project(p["key"])
         if ch is None:
             return
         e = self.project_embed(p)
-        view = link_view(("GitHub", f"https://github.com/{p['repo']}"), ("Seite", p.get("site")))
-        new_img = bool(st.pop("heat_new", False) and st.get("heat"))
+        view = link_view(("GitHub", f"https://github.com/{p['repo']}"), ("Open site", p.get("site")))
+        new_img = bool(st.pop("heat_new", False) and st.get("heat")) or not st.get("status_en")
         mid = st.get("status_msg")
         if mid and not new_img:
             if await self.edit(ch, mid, embed=e, view=view) is not None:
@@ -700,8 +900,9 @@ class Forge(discord.Client):
         async def img():
             if not st.get("heat"):
                 return None
-            return discord.File(io.BytesIO(await asyncio.to_thread(charts.heatmap, st["heat"], p["name"])), "aktivitaet.png")
-        if mid and (f := await img()) is not None and await self.edit(ch, mid, embed=e, view=view, attachments=[f]) is not None:
+            return discord.File(io.BytesIO(await asyncio.to_thread(charts.heatmap, st["heat"], self.title(p))), "activity.png")
+        st["status_en"] = True
+        if mid and await self.edit(ch, mid, embed=e, view=view, attachments=[f] if (f := await img()) else []) is not None:
             return
         msg = await self.send(ch, embed=e, view=view, file=await img())
         if msg:
@@ -714,21 +915,22 @@ class Forge(discord.Client):
             key = b[0] if b else "-"
             if (b is None or (now - b[1]) / 3600 > BACKUP_MAX_H) and st.get("backup_alerted") != key:
                 st["backup_alerted"] = key
-                await self.alert(discord.Embed(title=f"🔴 {p['name']}: Backup fehlt", color=ui.RED,
-                                               description="kein Backup gefunden" if b is None else f"letztes Backup {b[0]} von {ui.ts(b[1])}"))
-        for label, path in (("Server", p.get("git_dir")), ("Storage Box", p.get("backups"))):
+                await self.alert(discord.Embed(title=f"🔴 {self.title(p)}: backup is missing", color=ui.RED,
+                                               description="no backup found" if b is None else f"last backup {b[0]} from {ui.ts(b[1])}"),
+                                 ping=True)
+        for label, path in (("server", p.get("git_dir")), ("storage box", p.get("backups"))):
             d = checks.disk(path) if path else None
             if d and d[0] / d[1] < DISK_MIN and now - st.get(f"disk_alert_{label}", 0) > 86400:
                 st[f"disk_alert_{label}"] = now
-                await self.alert(discord.Embed(title=f"🔴 {p['name']}: Speicher knapp ({label})", color=ui.RED,
-                                               description=f"nur noch {ui.gb(d[0])} frei von {ui.gb(d[1])}"))
+                await self.alert(discord.Embed(title=f"🔴 {self.title(p)}: disk almost full ({label})", color=ui.RED,
+                                               description=f"only {ui.gb(d[0])} free of {ui.gb(d[1])}"), ping=True)
 
-    # ------------------------------------------------------------ Wochenbericht (Montag ab 9 Uhr)
-    @tasks.loop(minutes=15)
+    # ------------------------------------------------------------ weekly report (Monday from 9:00)
+    @loops.loop(minutes=15)
     async def weekly_loop(self):
         now = datetime.now(TZ)
         key = now.strftime("%G-W%V")
-        if self.state.get("weekly_sent") is None:      # erster Start: erst ab nächster Woche
+        if self.state.get("weekly_sent") is None:      # first start: only from next week on
             self.state.set("weekly_sent", key)
             return
         if now.weekday() != 0 or now.hour < 9 or self.state.get("weekly_sent") == key:
@@ -738,48 +940,59 @@ class Forge(discord.Client):
             self.state.set("weekly_sent", key)
             self.state.save()
         except Exception as e:
-            log.warning("Wochenbericht: %s", e)
+            log.warning("weekly report: %s", e)
 
     async def weekly_embed(self) -> discord.Embed:
         t = time.time()
         week = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        e = discord.Embed(title="📊 Wochenbericht", color=ui.ORANGE, description=f"Die letzten 7 Tage bis {ui.ts(t, 'f')}")
+        e = discord.Embed(title="📊 Weekly report", color=ui.ORANGE, description=f"The last 7 days up to {ui.ts(t, 'f')}")
         for p in self.projects:
             st = self.state.project(p["key"])
             cs = await self.gh.commits(p["repo"], p.get("branch", "main"), 100, since=week)
             deps = [d for d in st.get("deploys", []) if d["at"] >= t - 7 * 86400]
             incs = [i for i in st.get("incidents", []) if i["since"] >= t - 7 * 86400]
-            lines = [f"📝 {ui.plural(len(cs), 'Commit', 'Commits')} · 🚀 {ui.plural(len(deps), 'Deploy', 'Deploys')}"]
+            lines = [f"📝 {ui.plural(len(cs), 'commit')} · 🚀 {ui.plural(len(deps), 'deploy')}"]
             if p.get("health"):
                 up, avg = self.history.uptime(p["key"], t - 7 * 86400), self.history.avg_ms(p["key"], t - 7 * 86400)
                 if up is not None:
-                    lines.append(f"📶 {up:.2f} % erreichbar · Ø {avg or 0:.0f} ms · {ui.plural(len(incs), 'Störung', 'Störungen')}")
+                    lines.append(f"📶 {up:.2f} % up · avg {avg or 0:.0f} ms · {ui.plural(len(incs), 'incident')}")
             jobs = [j for j in self.werkstatt.jobs.values() if j["project"] == p["key"] and j.get("created", 0) >= t - 7 * 86400]
             if jobs:
-                lines.append(f"🛠️ {ui.plural(len(jobs), 'Auftrag', 'Aufträge')} · {sum(j['status'] == 'merged' for j in jobs)} gemergt")
+                lines.append(f"🛠️ {ui.plural(len(jobs), 'job')} · {sum(j['status'] == 'merged' for j in jobs)} merged")
+            done = [x for x in self.tasks.values() if x["project"] == p["key"] and x.get("done_at", 0) >= t - 7 * 86400]
+            if done:
+                lines.append(f"📋 {ui.plural(len(done), 'task')} done")
             top = [ui.first_line(c["commit"]["message"], 60) for c in cs[:3]]
             if top:
                 lines.append("\n".join(f"· {x}" for x in top))
-            e.add_field(name=p["name"], value="\n".join(lines)[:1024], inline=False)
+            e.add_field(name=f"{p.get('emoji', '◆')} {self.title(p)}", value="\n".join(lines)[:1024], inline=False)
         return e
 
-    # ------------------------------------------------------------ Deploy von Hand (über den Deployer)
-    async def run_deploy(self, key: str, channel, by) -> None:
+    # ------------------------------------------------------------ actions through the deployer (logged in #audit)
+    async def run_action(self, key: str, by, service: Optional[str] = None) -> Optional[discord.Message]:
+        """Deploy a project (service=None) or restart one service. The live output goes to #audit."""
         p = self.by_key.get(key)
         if not p or not p.get("deploy") or not self.deployer:
-            await channel.send("Für dieses Projekt ist kein Deploy eingerichtet.")
-            return
+            return None
+        what = f"Restart {self.title(p)} · {service}" if service else f"Deploy {self.title(p)}"
+        path = f"restart/{key}/{service}" if service else f"deploy/{key}"
+        e = discord.Embed(title=f"🔨 {what} …", color=ui.YELLOW, description=ui.code(["…"]))
+        e.set_author(name=by.display_name, icon_url=by.display_avatar.url)
+        msg = await self.send(self.chan_key("system", "audit"), embed=e)
+        task = asyncio.create_task(self._stream_action(p, path, what, e, msg))
+        self.background.add(task)
+        task.add_done_callback(self.background.discard)
+        return msg
+
+    async def _stream_action(self, p: dict, path: str, what: str, e: discord.Embed, msg):
         out: List[str] = []
-        e = discord.Embed(title=f"🔨 Deploy {p['name']} läuft …", color=ui.YELLOW, description="```\n…\n```")
-        e.set_footer(text=f"von {by.display_name}")
-        msg = await channel.send(embed=e)
-        last, code = 0.0, None
+        last, code, t0 = 0.0, None, time.time()
         try:
-            async with self.session.post(f"{self.deployer.rstrip('/')}/deploy/{key}",
+            async with self.session.post(f"{self.deployer.rstrip('/')}/{path}",
                                          headers={"X-Forge-Secret": os.environ.get("DEPLOY_SECRET", "")},
                                          timeout=aiohttp.ClientTimeout(total=DEPLOY_TIMEOUT)) as r:
                 if r.status != 200:
-                    raise RuntimeError(f"Deployer: {r.status} {await r.text()}")
+                    raise RuntimeError(f"deployer: {r.status} {await r.text()}")
                 async for raw in r.content:
                     line = raw.decode("utf-8", "replace").rstrip()
                     if line.startswith("__EXIT__"):
@@ -787,82 +1000,211 @@ class Forge(discord.Client):
                         continue
                     if line:
                         out.append(line[:150])
-                    if time.time() - last > 2:
+                    if msg and time.time() - last > 2:
                         last = time.time()
-                        e.description = "```\n" + "\n".join(out[-14:])[-3900:] + "\n```"
-                        await msg.edit(embed=e)
+                        e.description = ui.code(out[-16:], 3900)
+                        await self.attempt(msg.edit(embed=e), "action output")
         except Exception as ex:
             out.append(f"{type(ex).__name__}: {ex}")
         ok = code == 0
-        e.title = f"{'✅' if ok else '❌'} Deploy {p['name']} {'durch' if ok else 'fehlgeschlagen'}"
+        e.title = f"{'✅' if ok else '❌'} {what} {'done' if ok else 'failed'}"
         e.color = ui.GREEN if ok else ui.RED
-        e.description = "```\n" + ("\n".join(out[-14:])[-3900:] or "(keine Ausgabe)") + "\n```"
-        if ok:
-            e.description += "\nDer Live-Stand erscheint gleich in #deploys."
-        await msg.edit(embed=e)
+        e.description = ui.code(out[-16:] or ["(no output)"], 3900)
+        e.set_footer(text=f"took {ui.dur(time.time() - t0)}" + (" · the live status follows in #deploys" if ok and "deploy/" in path else ""))
+        if msg:
+            await self.attempt(msg.edit(embed=e), "action result")
 
-    # ------------------------------------------------------------ Buttons
+    # ------------------------------------------------------------ buttons and selects
     async def on_interaction(self, i: discord.Interaction):
         if i.type != discord.InteractionType.component:
             return
         cid = (i.data or {}).get("custom_id", "")
         if not cid.startswith("forge:") or not self.ours(i.guild):
             return
-        _, act, arg = cid.split(":", 2)
+        parts = cid.split(":")
+        act, args = parts[1], parts[2:]
+        try:
+            await self.handle(i, act, args)
+        except Exception as ex:
+            log.exception("button %s", cid)
+            msg = f"❌ That did not work: {type(ex).__name__}: {ex}"[:1900]
+            if i.response.is_done():
+                await self.attempt(i.followup.send(msg, ephemeral=True), "error reply")
+            else:
+                await self.attempt(i.response.send_message(msg, ephemeral=True), "error reply")
+
+    async def handle(self, i: discord.Interaction, act: str, args: List[str]):
         if act == "refresh":
             await i.response.defer()
-            if time.time() - self.refresh_at > 10:
-                self.refresh_at = time.time()
-                await self.update_dashboard(image=True)
+            if time.time() - self.refresh_at.get(args[0], 0) > 10:
+                self.refresh_at[args[0]] = time.time()
+                await (self.update_dashboard() if args[0] == "dash" else self.update_panels())
             return
         if not self.is_owner(i.user):
-            await i.response.send_message("Das darf nur der Owner.", ephemeral=True)
+            await i.response.send_message("Only the server owner can do that.", ephemeral=True)
             return
-        if act == "deploy":
-            await i.response.send_message(f"🔨 Deploy {self.by_key[arg]['name']} startet …", ephemeral=True)
-            await self.run_deploy(arg, i.channel, i.user)
+        if act == "new":
+            await self.open_job_form(i, args[0], self.by_key[args[1]])
+        elif act == "deploy":
+            p = self.by_key[args[0]]
+            await i.response.send_message(f"Deploy **{self.title(p)}** now? This runs `{p['deploy']['cmd']}`.", ephemeral=True,
+                                          view=panels.confirm("Deploy now", f"forge:deploygo:{p['key']}", "🚀", discord.ButtonStyle.success))
+        elif act == "deploygo":
+            p = self.by_key[args[0]]
+            msg = await self.run_action(p["key"], i.user)
+            await i.response.edit_message(content=f"🔨 Deploying **{self.title(p)}** · live output: {msg.jump_url if msg else '#audit'}", view=None)
+        elif act in ("svc", "svcpick", "logs"):
+            await self.show_logs(i, self.by_key[args[0]], (i.data.get("values") or [None])[0] if act == "svcpick" else (args[1] if act == "logs" else None))
+        elif act == "restart":
+            p, svc = self.by_key[args[0]], args[1]
+            await i.response.send_message(f"Restart **{p['compose']}/{svc}**? It will be unavailable for a few seconds.", ephemeral=True,
+                                          view=panels.confirm(f"Restart {svc}", f"forge:restartgo:{p['key']}:{svc}", "♻️"))
+        elif act == "restartgo":
+            p, svc = self.by_key[args[0]], args[1]
+            msg = await self.run_action(p["key"], i.user, svc)
+            await i.response.edit_message(content=f"♻️ Restarting **{svc}** · output: {msg.jump_url if msg else '#audit'}", view=None)
+        elif act in ("stop", "merge", "drop"):
+            await self.job_button(i, act, args[0])
+        elif act.startswith("task"):
+            await self.task_button(i, act[4:], args[0])
+
+    async def open_job_form(self, i: discord.Interaction, kind: str, p: dict, task: Optional[dict] = None):
+        if (prob := self.werkstatt.problem()):
+            await i.response.send_message(f"The workshop is not set up yet: {prob}", ephemeral=True)
             return
-        job = self.werkstatt.jobs.get(arg)
+        emoji, label = KINDS[kind]
+        if kind == "review":
+            fields = [("pr", "Pull request number", False, "e.g. 42", "", True),
+                      ("text", "Anything to focus on?", True, "optional", "", False)]
+        else:
+            fields = [("text", "What should the worker do?" if kind == "job" else "What do you want to know?", True,
+                       "Be specific: what, where, what done looks like" if kind == "job" else "e.g. How does the VOD sync work?",
+                       task["text"] if task else "", True)]
+
+        async def done(mi: discord.Interaction, v: Dict[str, str]):
+            pr = None
+            text = v.get("text", "")
+            if kind == "review":
+                if not v["pr"].lstrip("#").isdigit():
+                    await mi.response.send_message("The PR number must be a number.", ephemeral=True)
+                    return
+                pr = int(v["pr"].lstrip("#"))
+                text = f"Review pull request #{pr}." + (f" Focus on: {text}" if text else "")
+            await self.start_job(mi, kind, p, text, pr, task)
+        await i.response.send_modal(panels.Form(f"{label} · {self.title(p)}", fields, done))
+
+    async def start_job(self, i: discord.Interaction, kind: str, p: dict, text: str, pr: Optional[int] = None, task: Optional[dict] = None):
+        await i.response.defer(ephemeral=True, thinking=True)
+        job = await self.werkstatt.submit(kind, p, text, i.user, pr, task["id"] if task else None)
+        if task:
+            task["job"], task["status"] = job["id"], "doing"
+            self.state.save()
+            self.schedule_panels(0.5)
+        await self.audit(f"{KINDS[kind][0]} {i.user.display_name} started {KINDS[kind][1].lower()} **#{job['id']}** for {self.title(p)} · <#{job['thread']}>")
+        await i.followup.send(f"{KINDS[kind][0]} Started job **#{job['id']}**: <#{job['thread']}>", ephemeral=True)
+
+    async def show_logs(self, i: discord.Interaction, p: dict, svc: Optional[str]):
+        cs = [c for c in self.containers or [] if c["project"] == p.get("compose")]
+        if not cs:
+            await i.response.send_message("No containers found (is the docker proxy running?).", ephemeral=True)
+            return
+        if i.message is not None and i.message.flags.ephemeral:          # select/button in the ephemeral card: update it
+            await i.response.defer()
+            reply = i.edit_original_response
+        else:
+            await i.response.defer(ephemeral=True, thinking=True)
+
+            async def reply(**kw):
+                await i.followup.send(ephemeral=True, **kw)
+        e = discord.Embed(title=f"📦 {self.title(p)} · containers", color=ui.BLUE)
+        if svc:
+            c = next((c for c in cs if c["service"] == svc), None)
+            text = await docker.logs(self.session, self.docker_api, c["name"], 40) if c else None
+            e.title = f"📦 {p['compose']}/{svc}"
+            e.description = (f"{docker.icon(c)} `{c['status'] or c['state']}`\n" if c else "") + ui.code(
+                (text or "(no logs)").splitlines()[-40:], 3600)
+            e.set_footer(text=f"last 40 lines · {datetime.now(TZ).strftime('%H:%M:%S')}")
+        else:
+            e.description = "\n".join(f"{docker.icon(c)} **{c['service']}** · {c['status'] or c['state']}" for c in cs)
+            e.set_footer(text="Pick a container below for its logs")
+        view = panels.services(p, self.containers, svc)
+        await reply(embed=e, view=view)
+
+    async def job_button(self, i: discord.Interaction, act: str, jid: str):
+        job = self.werkstatt.jobs.get(jid)
         if job is None:
-            await i.response.send_message("Diesen Auftrag gibt es nicht mehr.", ephemeral=True)
+            await i.response.send_message("This job does not exist any more.", ephemeral=True)
             return
         if act == "stop":
             ok = await self.werkstatt.stop(job)
-            await i.response.send_message("⏹️ Wird gestoppt …" if ok else "Läuft gerade nicht.", ephemeral=True)
-        elif act == "merge":
+            await i.response.send_message("⏹️ Stopping …" if ok else "It is not running right now.", ephemeral=True)
+            return
+        if act == "merge":
             if job["status"] != "done" or not job.get("pr"):
-                await i.response.send_message("Hier gibt es nichts (mehr) zu mergen.", ephemeral=True)
+                await i.response.send_message("Nothing (left) to merge here.", ephemeral=True)
                 return
             await i.response.defer()
-            try:
-                sha = await self.werkstatt.merge(job)
-            except Exception as ex:
-                await i.followup.send(f"❌ Mergen ging nicht: {ex}")
-                return
+            sha = await self.werkstatt.merge(job)
             p = self.by_key[job["project"]]
-            await i.message.edit(view=link_view(("PR ansehen", job.get("pr_url"))))
-            e = discord.Embed(color=ui.GREEN, title=f"✅ PR #{job['pr']} gemergt",
-                              description=f"`{(sha or '')[:7]}` ist jetzt auf `{p.get('branch', 'main')}`.")
+            await self.attempt(i.message.edit(view=link_view(("Open PR", job.get("pr_url")))), "merge buttons")
+            e = discord.Embed(color=ui.GREEN, title=f"✅ PR #{job['pr']} merged",
+                              description=f"`{(sha or '')[:7]}` is now on `{p.get('branch', 'main')}`.")
+            v = None
             if p.get("deploy") and self.deployer:
+                e.description += "\nDeploy it whenever you are ready."
                 v = discord.ui.View(timeout=None)
-                v.add_item(discord.ui.Button(label=f"{p['name'].title()} deployen", emoji="🚀", style=discord.ButtonStyle.primary,
-                                             custom_id=f"forge:deploy:{p['key']}"))
-                await i.followup.send(embed=e, view=v)
-            else:
-                await i.followup.send(embed=e)
-            self.state.save()
-        elif act == "drop":
+                v.add_item(discord.ui.Button(label=f"Deploy {self.title(p)}", emoji="🚀", style=discord.ButtonStyle.success,
+                                             custom_id=f"forge:deploygo:{p['key']}"))
+            await i.followup.send(embed=e, view=v) if v else await i.followup.send(embed=e)
+            await self.audit(f"✅ {i.user.display_name} merged [PR #{job['pr']}]({job.get('pr_url')}) of job **#{jid}** into {self.title(p)}")
+        else:
             await i.response.defer()
-            try:
-                await self.werkstatt.drop(job)
-            except Exception as ex:
-                await i.followup.send(f"❌ Ging nicht: {ex}")
-                return
-            await i.message.edit(view=None)
-            await i.followup.send("🗑️ Verworfen: PR geschlossen, Zweig gelöscht.")
-            self.state.save()
+            await self.werkstatt.drop(job)
+            await self.attempt(i.message.edit(view=None), "drop buttons")
+            await i.followup.send("🗑️ Discarded: PR closed, branch deleted.")
+            await self.audit(f"🗑️ {i.user.display_name} discarded job **#{jid}**")
+        self.state.save()
 
-    # ------------------------------------------------------------ Nachrichten in Werkstatt-Threads
+    async def task_button(self, i: discord.Interaction, act: str, arg: str):
+        if act == "add":
+            p = self.by_key[arg]
+
+            async def added(mi: discord.Interaction, v: Dict[str, str]):
+                t = self.add_task(p["key"], v["text"], mi.user)
+                await mi.response.send_message(f"📋 Added task **#{t['id']}** to {self.title(p)}.", ephemeral=True)
+            await i.response.send_modal(panels.Form(f"New task · {self.title(p)}",
+                                                    [("text", "What needs doing?", True, "One task, as concrete as possible", "", True)], added))
+            return
+        t = self.tasks.get(arg)
+        if t is None:
+            await i.response.send_message("This task does not exist any more.", ephemeral=True)
+            return
+        if act == "open":
+            e, v = panels.task_card(self, t)
+            await i.response.send_message(embed=e, view=v, ephemeral=True)
+        elif act == "run":
+            await self.open_job_form(i, "job", self.by_key[t["project"]], t)
+        elif act == "edit":
+            async def edited(mi: discord.Interaction, v: Dict[str, str]):
+                t["text"] = v["text"]
+                self.state.save()
+                self.schedule_panels(0.5)
+                e, view = panels.task_card(self, t)
+                await mi.response.edit_message(embed=e, view=view)
+            await i.response.send_modal(panels.Form(f"Task #{t['id']}", [("text", "Task", True, "", t["text"], True)], edited))
+        elif act in ("done", "reopen", "del"):
+            if act == "del":
+                self.tasks.pop(arg, None)
+                await i.response.edit_message(content=f"🗑️ Task #{arg} deleted.", embed=None, view=None)
+            else:
+                t["status"] = "done" if act == "done" else "open"
+                t["done_at"] = time.time() if act == "done" else 0
+                e, v = panels.task_card(self, t)
+                await i.response.edit_message(embed=e, view=v)
+            self.state.save()
+            self.schedule_panels(0.5)
+
+    # ------------------------------------------------------------ messages in job threads
     async def on_message(self, m: discord.Message):
         if m.author.bot or not isinstance(m.channel, discord.Thread) or not self.ours(m.guild):
             return
@@ -876,7 +1218,7 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     token = os.environ.get("DISCORD_TOKEN", "").strip()
     if not token:
-        raise SystemExit("DISCORD_TOKEN fehlt (in .env eintragen)")
+        raise SystemExit("DISCORD_TOKEN is missing (put it in .env)")
     with open(os.environ.get("PROJECTS_PATH", "projects.json"), encoding="utf-8") as f:
         projects = json.load(f)
     gid = os.environ.get("GUILD_ID", "").strip()
@@ -889,5 +1231,5 @@ def main():
     try:
         make(True).run(token, log_handler=None)
     except discord.PrivilegedIntentsRequired:
-        log.warning("Message Content Intent ist im Developer Portal aus: in Werkstatt-Threads nur /weiter")
+        log.warning("Message Content Intent is off in the Developer Portal: use /continue in job threads")
         make(False).run(token, log_handler=None)

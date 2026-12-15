@@ -9,8 +9,13 @@
     "git_dir": "/projects/juiced/.git",
     "backups": "/backups/juiced",
     "compose": "juiced",
-    "deploy": {"dir": "~/juiced", "cmd": "git pull --ff-only && docker compose up -d --build"},
-    "rules": "Projekt: Gilden-Website juiced.team (Astro 5 in web/, FastAPI in api/). Texte stehen in web/src/i18n/*.ts, immer alle 10 Sprachen pflegen (en, de, fr, es, pt, ru, tr, pl, fi, ar). Ändert sich ein Feature, auch den Hilfe-Assistenten anpassen (api/app/help_kb.md, helproute.py, helpextra.py, helpctx.py). Zeilenenden der Dateien beibehalten. Tests: cd api && python -m pytest -q (vorher bei Bedarf pip install -r requirements.txt in einer venv). Web: cd web && npm ci && npm run build. Keine Features, die Discord oder das Spiel doppeln."
+    "deploy": {
+      "dir": "~/juiced",
+      "cmd": "git pull --ff-only && docker compose up -d --build"
+    },
+    "rules": "Project: guild website juiced.team (Astro 5 in web/, FastAPI in api/). UI texts live in web/src/i18n/*.ts: always maintain all 10 languages (en, de, fr, es, pt, ru, tr, pl, fi, ar). When a feature changes, update the help assistant too (api/app/help_kb.md, helproute.py, helpextra.py, helpctx.py). Keep the line endings of files. Commit messages in German. Tests: cd api && python -m pytest -q (pip install -r requirements.txt in a venv first if needed). Web: cd web && npm ci && npm run build. No features that duplicate Discord or the game.",
+    "title": "juiced.team",
+    "emoji": "🧃"
   },
   {
     "key": "forge",
@@ -20,7 +25,12 @@
     "git_dir": "/projects/forge/.git",
     "compose": "forge",
     "self": true,
-    "deploy": {"dir": "~/forge", "cmd": "git pull --ff-only && docker compose up -d --build forge"},
-    "rules": "Projekt: dieser Discord-Bot (Python, discord.py). Tests: python -m pytest -q. Nachrichten im Bot auf Deutsch."
+    "deploy": {
+      "dir": "~/forge",
+      "cmd": "git pull --ff-only && docker compose up -d --build forge"
+    },
+    "rules": "Project: this Discord bot (Python, discord.py). Tests: python -m pytest -q. All bot texts in English.",
+    "title": "Forge",
+    "emoji": "⚒️"
   }
 ]

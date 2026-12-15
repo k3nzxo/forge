@@ -1,56 +1,62 @@
 # Forge
 
-Kommandozentrale für den Discord-Server **kenzxo.dev**. Arbeitet nur auf diesem Server (`GUILD_NAME`, Standard
-`kenzxo.dev`, oder `GUILD_ID`); auf anderen legt er nichts an und schreibt nichts.
+The workstation on the Discord server **kenzxo.dev**. Only works on this server (`GUILD_NAME`, default
+`kenzxo.dev`, or `GUILD_ID`); on any other server it creates nothing and writes nothing.
 
-## Kanäle
+## Channels
 
-| Kanal | Inhalt |
+| Channel | What is in it |
 |---|---|
-| ÜBERSICHT / #dashboard | eine Live-Nachricht: Projekte, Server (CPU/RAM/Disk), Container, Backups, Werkstatt + Diagramm (Antwortzeit, Verfügbarkeit, CPU/RAM über 24 h) |
-| ÜBERSICHT / #feed | alles kurz in einer Zeile, Montag 9 Uhr Wochenbericht |
-| ÜBERSICHT / #deploys | „🔨 wird deployed …“ → „🚀 ist live nach 1:14“, live bearbeitet |
-| ÜBERSICHT / #alerts | Seite down (zählt live mit), Container läuft nicht, Backup fehlt, Speicher knapp |
-| PROJEKT / #commits | jeder Push mit `+/−` je Commit |
-| PROJEKT / #github | Pull Requests und Issues |
-| PROJEKT / #server | Projekt-Status mit Deploy-Verlauf, Containern und Commit-Heatmap |
-| WERKSTATT / #auftraege | Aufträge an die Claude-Arbeiter, je Auftrag ein Thread |
+| ⚒ HQ / 📊・dashboard | one live message: status headline and the status board image (projects, server gauges, 24 h response time, availability, CPU/RAM, containers, workshop), redrawn every minute |
+| ⚒ HQ / 🎛・control | control panel: per project **Job**, **Ask**, **Review PR**, **Deploy**, **Containers** (logs + restart) |
+| ⚒ HQ / 📰・feed | everything in one line each, weekly report on Mondays at 9:00 |
+| ⚒ HQ / 🚀・deploys | "🔨 Deploying …" → "🚀 is live after 1m 14s", edited live |
+| ⚒ HQ / 🚨・alerts | site down (counts up live), container down, backup missing, disk almost full, with a ping |
+| PROJECT / 📝・commits | every push with `+/−` per commit |
+| PROJECT / 🔀・pull-requests | pull requests and issues |
+| PROJECT / 📈・status | project status with deploy history, containers and commit heatmap |
+| 🛠 WORKSHOP / 🛠・jobs | one thread per Claude job |
+| 🛠 WORKSHOP / 📋・board | task board: collect work, **Open** → **Run as job** |
+| 🤖 SYSTEM / ⌨・commands | slash commands |
+| 🤖 SYSTEM / 🧾・audit | everything Forge did on your behalf (deploys and restarts with full output, merges, jobs) |
 
-Kanäle legt Forge beim Start selbst an.
+Forge creates (and renames) the channels itself on start. Bot-only channels are read-only for everyone else.
 
-## Werkstatt
+## Workshop
 
-- `/auftrag` – Claude Code setzt etwas um: eigener Zweig `forge/<nr>-…`, live im Thread (Plan, Schritte, Dauer),
-  am Ende Pull Request mit Buttons **Mergen** / **Verwerfen**, danach **Deployen**.
-- `/frage` – Frage zum Code, ändert nichts. `/review` – PR prüfen lassen.
-- Im Thread weiterschreiben (oder `/weiter`): derselbe Arbeiter macht mit demselben Verlauf weiter.
-- Immer nur ein Arbeiter gleichzeitig, höchstens `WORKER_MAX_MIN` (60) Minuten pro Durchgang.
-- Nur der Server-Owner (oder `OWNER_ID`) darf Aufträge geben, mergen und deployen.
-- Commits ohne KI-Hinweise: Claude ist so eingestellt, Forge entfernt Reste vor dem Push.
+- **Job** (`/job`): Claude Code builds something on its own branch `forge/<nr>-…`, live in the thread (plan, steps,
+  time), then a pull request with **Merge** / **Discard**, after that **Deploy**.
+- **Ask** (`/ask`): question about the code, changes nothing. **Review PR** (`/review`): review a pull request.
+- Keep writing in the thread (or `/continue`): the same worker carries on with the same conversation.
+- One worker at a time, at most `WORKER_MAX_MIN` (60) minutes per run.
+- Only the server owner (or `OWNER_ID`) can start jobs, merge, deploy and restart.
+- Commits without AI hints: Claude is configured that way, Forge removes leftovers before pushing.
 
-## Befehle
+## Commands
 
-`/status` · `/commits` · `/deploys` · `/deploy` · `/auftrag` · `/frage` · `/review` · `/werkstatt` · `/weiter` · `/hilfe`
+`/status` · `/commits` · `/deploys` · `/deploy` · `/logs` · `/job` · `/ask` · `/review` · `/jobs` · `/continue` ·
+`/task` · `/tasks` · `/help`
 
-## Aufbau
+## Services
 
-- `forge` – der Bot (ohne Docker-Zugriff). Liest Git-Stand und Backups nur lesend.
-- `docker-proxy` – Container-Liste für den Bot, nur lesen.
-- `deployer` – führt nur die Deploy-Befehle aus `projects.json` aus, nur intern, nur mit `DEPLOY_SECRET`.
+- `forge` – the bot (no Docker access). Reads git state and backups read-only.
+- `docker-proxy` – container list and logs for the bot, read-only.
+- `deployer` – only runs the deploy commands from `projects.json` and `docker compose restart <service>` for
+  services of those projects; internal only, only with `DEPLOY_SECRET`.
 
-Projekte stehen in `projects.json` (Repo, Seite, Health, Git-Ordner, Backups, Compose-Projekt, Deploy-Befehl,
-Regeln für die Arbeiter).
+Projects live in `projects.json` (repo, site, health check, git folder, backups, compose project, deploy command,
+rules for the workers, title and emoji).
 
-## .env (nie committen)
+## .env (never commit)
 
 ```
 DISCORD_TOKEN=...
-GITHUB_TOKEN=...              # fine-grained: Contents + Pull requests lesen/schreiben, Issues lesen
-CLAUDE_CODE_OAUTH_TOKEN=...   # aus "claude setup-token" (oder ANTHROPIC_API_KEY)
-DEPLOY_SECRET=...             # beliebig lang, zufällig
+GITHUB_TOKEN=...              # fine-grained: Contents + Pull requests read/write, Issues read
+CLAUDE_CODE_OAUTH_TOKEN=...   # from "claude setup-token" (or ANTHROPIC_API_KEY)
+DEPLOY_SECRET=...             # long and random
 ```
 
-## Lokal testen
+## Local tests
 
 ```bash
 python -m venv .venv && .venv/Scripts/pip install -r requirements.txt pytest

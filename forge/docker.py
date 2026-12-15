@@ -1,4 +1,4 @@
-"""Container-Status über den Docker-Socket-Proxy (nur lesen, nur Container-Liste)."""
+"""Container status and logs through the Docker socket proxy (read only)."""
 import re
 from typing import Dict, List, Optional
 
@@ -36,7 +36,7 @@ def icon(c: dict) -> str:
 def group(cs: List[dict]) -> Dict[str, List[dict]]:
     g: Dict[str, List[dict]] = {}
     for c in cs:
-        g.setdefault(c["project"] or "ohne Projekt", []).append(c)
+        g.setdefault(c["project"] or "no project", []).append(c)
     return g
 
 
@@ -63,3 +63,29 @@ def started_after(cs: List[dict], project: str, t: float) -> bool:
     return any(c["project"] == project and c["created"] >= t for c in cs)
 
 
+
+
+def demux(raw: bytes) -> str:
+    """Docker log stream without TTY: 8-byte header per frame (stream, 0, 0, 0, size). With TTY: plain text."""
+    if len(raw) >= 8 and raw[0] in (0, 1, 2) and raw[1:4] == b"\0\0\0":
+        out, i = [], 0
+        while i + 8 <= len(raw):
+            size = int.from_bytes(raw[i + 4:i + 8], "big")
+            out.append(raw[i + 8:i + 8 + size])
+            i += 8 + size
+        raw = b"".join(out)
+    return raw.decode("utf-8", "replace")
+
+
+async def logs(session: aiohttp.ClientSession, base: str, name: str, tail: int = 40) -> Optional[str]:
+    if not base or not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$", name):
+        return None
+    try:
+        async with session.get(f"{base.rstrip('/')}/containers/{name}/logs",
+                               params={"stdout": "1", "stderr": "1", "tail": str(tail)},
+                               timeout=aiohttp.ClientTimeout(total=10)) as r:
+            if r.status != 200:
+                return None
+            return demux(await r.read())
+    except Exception:
+        return None

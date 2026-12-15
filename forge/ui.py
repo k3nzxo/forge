@@ -1,7 +1,8 @@
-"""Kleine Bausteine für Nachrichten."""
+"""Small building blocks for messages."""
 from typing import List, Optional
 
-ORANGE, RED, GREEN, GREY, PURPLE, BLUE, YELLOW = 0xF26B1F, 0xE5484D, 0x30A46C, 0x80838D, 0x8E4EC6, 0x5896FF, 0xF5B428
+ORANGE, RED, GREEN, GREY, PURPLE, BLUE, YELLOW = 0xF26B1F, 0xF05252, 0x34C778, 0x80838D, 0xAA78F0, 0x60A0FF, 0xF5B932
+SEP = " · "
 
 
 def first_line(msg: Optional[str], n: int = 90) -> str:
@@ -26,7 +27,7 @@ def lines_capped(lines: List[str], limit: int = 3800) -> str:
     out, size = [], 0
     for i, line in enumerate(lines):
         if size + len(line) + 1 > limit:
-            out.append(f"… und {len(lines) - i} weitere")
+            out.append(f"… and {len(lines) - i} more")
             break
         out.append(line)
         size += len(line) + 1
@@ -36,12 +37,12 @@ def lines_capped(lines: List[str], limit: int = 3800) -> str:
 def dur(sec: float) -> str:
     sec = int(max(0, sec))
     if sec < 60:
-        return f"{sec} s"
+        return f"{sec}s"
     if sec < 3600:
-        return f"{sec // 60}:{sec % 60:02d} min"
+        return f"{sec // 60}m {sec % 60:02d}s"
     if sec < 86400:
-        return f"{sec // 3600} h {sec % 3600 // 60:02d} min"
-    return f"{sec // 86400} T {sec % 86400 // 3600} h"
+        return f"{sec // 3600}h {sec % 3600 // 60:02d}m"
+    return f"{sec // 86400}d {sec % 86400 // 3600}h"
 
 
 def gb(n: float) -> str:
@@ -55,5 +56,12 @@ def bar(frac: Optional[float], n: int = 10) -> str:
     return "▰" * k + "▱" * (n - k)
 
 
-def plural(n: int, one: str, many: str) -> str:
-    return f"{n} {one if n == 1 else many}"
+def plural(n: int, one: str, many: Optional[str] = None) -> str:
+    return f"{n} {one if n == 1 else (many or one + 's')}"
+
+
+def code(lines: List[str], limit: int = 3900, lang: str = "") -> str:
+    body = "\n".join(lines).replace("```", "ˋˋˋ")
+    if len(body) > limit:
+        body = "…" + body[-limit:]
+    return f"```{lang}\n{body or ' '}\n```"

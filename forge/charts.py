@@ -1,58 +1,97 @@
-"""Diagramme als PNG (Pillow), im Discord-Dunkel-Look."""
+"""Images for Discord (Pillow): the live status board and the commit heatmap. Dark, calm, one accent colour."""
+import glob
 import io
 import os
-from functools import lru_cache
 from datetime import datetime, timedelta
+from functools import lru_cache
 from typing import Dict, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
 from PIL import Image, ImageDraw, ImageFont
 
 TZ = ZoneInfo("Europe/Berlin")
-BG, CARD, GRID, TEXT, MUTED = (17, 18, 20), (30, 31, 34), (48, 50, 55), (235, 236, 240), (148, 152, 160)
-ORANGE, GREEN, RED, YELLOW, BLUE, PURPLE = (242, 107, 31), (48, 164, 108), (229, 72, 77), (245, 180, 40), (88, 150, 255), (160, 110, 230)
+BG, CARD, CARD2, GRID, TEXT, MUTED, FAINT = (14, 15, 17), (27, 28, 32), (35, 37, 42), (48, 50, 56), (240, 241, 244), (150, 154, 163), (95, 99, 108)
+ORANGE, GREEN, RED, YELLOW, BLUE, PURPLE = (242, 107, 31), (52, 199, 120), (240, 82, 82), (245, 185, 50), (96, 160, 255), (170, 120, 240)
 LINE_COLORS = [ORANGE, BLUE, PURPLE, GREEN]
-S = 2  # alles doppelt so groß zeichnen und am Ende verkleinern: glatte Linien
+S = 2  # draw at 2x and scale down: smooth edges
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
-
-FONTS = {
-    False: [os.environ.get("FORGE_FONT", ""), "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "C:/Windows/Fonts/segoeui.ttf"],
-    True: [os.environ.get("FORGE_FONT_BOLD", ""), "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "C:/Windows/Fonts/segoeuib.ttf"],
+FONT_GLOBS = {
+    "regular": ["/usr/share/fonts/opentype/inter/Inter-Regular.otf", "/usr/share/fonts/**/Inter-Regular.*",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "C:/Windows/Fonts/segoeui.ttf"],
+    "medium": ["/usr/share/fonts/opentype/inter/Inter-Medium.otf", "/usr/share/fonts/**/Inter-Medium.*",
+               "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "C:/Windows/Fonts/seguisb.ttf"],
+    "bold": ["/usr/share/fonts/opentype/inter/Inter-Bold.otf", "/usr/share/fonts/**/Inter-Bold.*",
+             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "C:/Windows/Fonts/segoeuib.ttf"],
 }
-MONTHS = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"]
 
 
-@lru_cache(maxsize=32)
-def font(size: int, bold: bool = False):
-    for path in FONTS[bold]:
-        if path and os.path.exists(path):
-            return ImageFont.truetype(path, size * S)
-    return ImageFont.load_default(size=size * S)
+@lru_cache(maxsize=8)
+def _font_path(weight: str) -> Optional[str]:
+    env = os.environ.get(f"FORGE_FONT_{weight.upper()}")
+    for pattern in ([env] if env else []) + FONT_GLOBS[weight]:
+        hits = glob.glob(pattern, recursive=True)
+        if hits:
+            return hits[0]
+    return None
+
+
+@lru_cache(maxsize=64)
+def font(size: int, weight: str = "regular"):
+    path = _font_path(weight)
+    return ImageFont.truetype(path, size * S) if path else ImageFont.load_default(size=size * S)
+
+
+def _mix(c, bg=CARD, a: float = 0.25):
+    return tuple(int(bg[i] + (c[i] - bg[i]) * a) for i in range(3))
 
 
 class Canvas:
-    def __init__(self, w: int, h: int):
+    def __init__(self, w: int, h: int, bg=BG):
         self.w, self.h = w, h
-        self.img = Image.new("RGB", (w * S, h * S), BG)
+        self.img = Image.new("RGB", (w * S, h * S), bg)
         self.d = ImageDraw.Draw(self.img)
 
-    def rect(self, box, fill, r: int = 0):
+    def rect(self, box, fill, r: int = 0, outline=None):
         x0, y0, x1, y1 = (v * S for v in box)
         if r:
-            self.d.rounded_rectangle((x0, y0, x1, y1), radius=r * S, fill=fill)
+            self.d.rounded_rectangle((x0, y0, x1, y1), radius=r * S, fill=fill, outline=outline, width=S if outline else 0)
         else:
             self.d.rectangle((x0, y0, x1, y1), fill=fill)
 
-    def text(self, xy, s: str, size: int = 13, fill=TEXT, anchor: str = "la", bold: bool = False):
-        self.d.text((xy[0] * S, xy[1] * S), s, font=font(size, bold), fill=fill, anchor=anchor)
+    def text(self, xy, s: str, size: int = 13, fill=TEXT, anchor: str = "la", weight: str = "regular"):
+        self.d.text((xy[0] * S, xy[1] * S), s, font=font(size, weight), fill=fill, anchor=anchor)
 
-    def line(self, pts, fill, width: int = 2):
+    def width(self, s: str, size: int, weight: str = "regular") -> float:
+        return self.d.textlength(s, font=font(size, weight)) / S
+
+    def line(self, pts, fill, width: float = 2):
         if len(pts) > 1:
-            self.d.line([(x * S, y * S) for x, y in pts], fill=fill, width=width * S, joint="curve")
+            self.d.line([(x * S, y * S) for x, y in pts], fill=fill, width=int(width * S), joint="curve")
 
     def poly(self, pts, fill):
         if len(pts) > 2:
             self.d.polygon([(x * S, y * S) for x, y in pts], fill=fill)
+
+    def circle(self, c, r, fill):
+        self.d.ellipse(((c[0] - r) * S, (c[1] - r) * S, (c[0] + r) * S, (c[1] + r) * S), fill=fill)
+
+    def arc(self, c, r, start, end, fill, width):
+        box = ((c[0] - r) * S, (c[1] - r) * S, (c[0] + r) * S, (c[1] + r) * S)
+        self.d.arc(box, start, end, fill=fill, width=int(width * S))
+
+    def pill(self, xy, s: str, fg, bg, size: int = 12, anchor_right: bool = False, dot: bool = True):
+        w = self.width(s, size, "bold") + 24 + (14 if dot else 0)
+        x0 = xy[0] - w if anchor_right else xy[0]
+        y0 = xy[1]
+        h = size + 14
+        self.rect((x0, y0, x0 + w, y0 + h), bg, h // 2)
+        tx = x0 + 12
+        if dot:
+            self.circle((tx + 4, y0 + h / 2), 4, fg)
+            tx += 14
+        self.text((tx, y0 + h / 2), s, size, fg, "lm", "bold")
+        return w
 
     def png(self) -> bytes:
         out = io.BytesIO()
@@ -60,22 +99,9 @@ class Canvas:
         return out.getvalue()
 
 
-def _mix(c, bg=CARD, a: float = 0.25):
-    return tuple(int(bg[i] + (c[i] - bg[i]) * a) for i in range(3))
-
-
-def _hours(c: Canvas, x0, x1, y, t0, t1, every_h=3):
-    start = datetime.fromtimestamp(t0, TZ).replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
-    t = start
-    while t.timestamp() < t1:
-        if t.hour % every_h == 0:
-            x = x0 + (t.timestamp() - t0) / (t1 - t0) * (x1 - x0)
-            c.text((x, y), t.strftime("%H:%M"), 11, MUTED, "ma")
-        t += timedelta(hours=1)
-
-
+# ---------------------------------------------------------------- series helpers
 def smooth(series, step: int = 300, key: int = 1):
-    """Mittel je Zeitfenster; ein Fenster mit Ausfall (-1) bleibt Lücke."""
+    """Mean per time window; a window containing an outage (-1) becomes a gap."""
     out, cur, vals, bad = [], None, [], False
     for row in series:
         b = int(row[0] // step)
@@ -95,17 +121,14 @@ def smooth(series, step: int = 300, key: int = 1):
     return out
 
 
-def _series_xy(series, t0, t1, box, vmax, key=1):
+def _xy(series, t0, t1, box, vmax):
     x0, y0, x1, y1 = box
     pts = []
-    for row in series:
-        v = row[key]
+    for t, v in series:
         if v is None or v < 0:
             pts.append(None)
             continue
-        x = x0 + (row[0] - t0) / (t1 - t0) * (x1 - x0)
-        y = y1 - min(v, vmax) / vmax * (y1 - y0)
-        pts.append((x, y))
+        pts.append((x0 + (t - t0) / (t1 - t0) * (x1 - x0), y1 - min(v, vmax) / vmax * (y1 - y0)))
     return pts
 
 
@@ -123,7 +146,6 @@ def _segments(pts):
 
 
 def _blocks(series, t0, t1, n) -> List[Optional[float]]:
-    """Anteil erreichbar je Zeitblock (None = keine Messung)."""
     size = (t1 - t0) / n
     ok, tot = [0] * n, [0] * n
     for t, ms in series:
@@ -134,101 +156,280 @@ def _blocks(series, t0, t1, n) -> List[Optional[float]]:
     return [None if not tot[i] else ok[i] / tot[i] for i in range(n)]
 
 
-def dashboard(health: Dict[str, Tuple[str, List[list]]], host: List[list], now: float, hours: int = 24) -> bytes:
-    """health = {key: (Anzeigename, [[t, ms], ...])}, host = [[t, cpu, ram], ...]."""
-    W, H = 1100, 520
+def _hours(c: Canvas, x0, x1, y, t0, t1, every_h=3):
+    t = datetime.fromtimestamp(t0, TZ).replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    while t.timestamp() < t1:
+        if t.hour % every_h == 0:
+            c.text((x0 + (t.timestamp() - t0) / (t1 - t0) * (x1 - x0), y), t.strftime("%H:%M"), 11, FAINT, "ma")
+        t += timedelta(hours=1)
+
+
+def _label(c: Canvas, x, y, s):
+    c.text((x, y), s.upper(), 11, MUTED, "la", "bold")
+
+
+def _status_color(kind: str):
+    return {"ok": GREEN, "warn": YELLOW, "down": RED, "busy": BLUE}.get(kind, MUTED)
+
+
+# ---------------------------------------------------------------- status board
+def board(data: dict) -> bytes:
+    """The #dashboard image. data keys: status, title, now, projects, server, health, host, containers, jobs."""
+    W, H, P, G = 1280, 1004, 28, 20
     c = Canvas(W, H)
-    t1, t0 = now, now - hours * 3600
-    # --- Antwortzeit
-    c.rect((16, 16, W - 16, 286), CARD, 14)
-    c.text((36, 32), f"ANTWORTZEIT · {hours} H", 13, MUTED, "la", True)
-    box = (56, 64, W - 40, 250)
-    allms = sorted(ms for _, (_, s) in health.items() for t, ms in s if ms >= 0 and t >= t0)
+    now = data["now"]
+    t1, t0 = now, now - 86400
+
+    # header
+    c.text((P, 30), data.get("title", "kenzxo.dev"), 30, TEXT, "la", "bold")
+    tw = c.width(data.get("title", "kenzxo.dev"), 30, "bold")
+    c.text((P + tw + 14, 44), "WORKSTATION", 13, FAINT, "la", "bold")
+    kind, label = data["status"]
+    col = _status_color(kind)
+    c.pill((W - P, 30), label.upper(), col, _mix(col, BG, 0.16), 13, anchor_right=True)
+    c.text((W - P, 74), "Updated " + datetime.fromtimestamp(now, TZ).strftime("%a %d %b · %H:%M %Z"), 12, FAINT, "ra")
+
+    # row 1: project cards + server gauges
+    y0, y1 = 104, 328
+    projects = data["projects"][:2]
+    cols = len(projects) + 1
+    cw = (W - 2 * P - (cols - 1) * G) / cols
+    for i, p in enumerate(projects):
+        x0 = P + i * (cw + G)
+        _project_card(c, (x0, y0, x0 + cw, y1), p, now)
+    sx = P + len(projects) * (cw + G)
+    _server_card(c, (sx, y0, sx + cw, y1), data["server"])
+
+    # row 2: response time
+    y0, y1 = 348, 608
+    c.rect((P, y0, W - P, y1), CARD, 16)
+    _label(c, P + 22, y0 + 20, "Response time · 24 h")
+    box = (P + 62, y0 + 58, W - P - 26, y1 - 40)
+    series = data["health"]
+    allms = sorted(ms for _, (_, s) in series.items() for t, ms in s if ms >= 0 and t >= t0)
     p95 = allms[int(len(allms) * 0.95)] if allms else 100
-    vmax = max(100, int(p95 * 1.4 / 50 + 1) * 50)
-    for i in range(5):
-        y = box[3] - i / 4 * (box[3] - box[1])
+    vmax = max(100, -(-p95 * 1.3 // 100) * 100)            # round up to 100 so the four steps are round numbers
+    vmax = int(vmax)
+    for k in range(5):
+        y = box[3] - k / 4 * (box[3] - box[1])
         c.line([(box[0], y), (box[2], y)], GRID, 1)
-        c.text((box[0] - 8, y), f"{int(vmax * i / 4)}", 11, MUTED, "rm")
-    _hours(c, box[0], box[2], box[3] + 10, t0, t1)
-    legend_x = W - 40
-    for n, (key, (name, series)) in enumerate(health.items()):
-        col = LINE_COLORS[n % len(LINE_COLORS)]
-        s = [r for r in series if r[0] >= t0]
-        for t, ms in s:                          # Ausfälle als rote Streifen
+        c.text((box[0] - 10, y), f"{int(vmax * k / 4)}", 11, FAINT, "rm")
+    _hours(c, box[0], box[2], box[3] + 12, t0, t1)
+    lx = W - P - 22
+    for n, (key, (name, s)) in enumerate(series.items()):
+        colr = LINE_COLORS[n % len(LINE_COLORS)]
+        s = [r for r in s if r[0] >= t0]
+        for t, ms in s:
             if ms < 0:
                 x = box[0] + (t - t0) / (t1 - t0) * (box[2] - box[0])
-                c.rect((x - 1, box[1], x + 2, box[3]), _mix(RED, CARD, 0.7))
-        pts = _series_xy(smooth(s), t0, t1, box, vmax)
-        for seg in _segments(pts):
+                c.rect((x - 1.5, box[1], x + 1.5, box[3]), _mix(RED, CARD, 0.55))
+        for seg in _segments(_xy(smooth(s), t0, t1, box, vmax)):
             if n == 0 and len(seg) > 1:
-                c.poly(seg + [(seg[-1][0], box[3]), (seg[0][0], box[3])], _mix(col, CARD, 0.18))
-            c.line(seg, col, 2)
-        okms = [ms for _, ms in s if ms >= 0]
-        label = f"{name}  Ø {int(sum(okms) / len(okms))} ms" if okms else f"{name}  –"
-        c.text((legend_x, 32), label, 13, col, "ra")
-        legend_x -= 220
-    # --- Verfügbarkeit
-    c.rect((16, 300, W - 16, 372), CARD, 14)
-    first = next(iter(health.values()), ("", []))
-    blocks = _blocks([r for r in first[1] if r[0] >= t0], t0, t1, 96)
-    known = [b for b in blocks if b is not None]
-    up = 100 * sum(1 for _, ms in first[1] if ms >= 0 and _ >= t0) / max(1, sum(1 for _, ms in first[1] if _ >= t0))
-    c.text((36, 314), f"VERFÜGBARKEIT · {hours} H", 13, MUTED, "la", True)
-    c.text((W - 36, 314), f"{up:.2f} %" if known else "–", 13, GREEN if up >= 99.9 else (YELLOW if up >= 99 else RED), "ra")
-    bx0, bx1, by = 36, W - 36, 338
+                c.poly(seg + [(seg[-1][0], box[3]), (seg[0][0], box[3])], _mix(colr, CARD, 0.14))
+            c.line(seg, colr, 2.2)
+        okms = sorted(ms for _, ms in s if ms >= 0)
+        if okms:
+            txt = f"{name}   avg {int(sum(okms) / len(okms))} ms · p95 {okms[int(len(okms) * 0.95)]} ms"
+        else:
+            txt = f"{name}   no data yet"
+        c.text((lx, y0 + 20), txt, 12, colr, "ra", "medium")
+        lx -= c.width(txt, 12, "medium") + 28
+
+    # row 3: availability strip
+    y0, y1 = 628, 714
+    c.rect((P, y0, W - P, y1), CARD, 16)
+    first = next(iter(series.values()), ("", []))
+    s24 = [r for r in first[1] if r[0] >= t0]
+    blocks = _blocks(s24, t0, t1, 96)
+    up = 100 * sum(1 for _, ms in s24 if ms >= 0) / len(s24) if s24 else None
+    _label(c, P + 22, y0 + 18, "Availability · 24 h")
+    if up is not None:
+        c.text((W - P - 22, y0 + 16), f"{up:.2f} %", 14, GREEN if up >= 99.9 else (YELLOW if up >= 99 else RED), "ra", "bold")
+    bx0, bx1, by = P + 22, W - P - 22, y0 + 46
     bw = (bx1 - bx0) / 96
     for i, b in enumerate(blocks):
-        col = GRID if b is None else (GREEN if b >= 0.999 else (YELLOW if b >= 0.5 else RED))
-        c.rect((bx0 + i * bw + 1, by, bx0 + (i + 1) * bw - 1, by + 22), col, 2)
-    # --- CPU / RAM
-    c.rect((16, 386, W - 16, H - 16), CARD, 14)
-    c.text((36, 400), "SERVER · CPU / RAM", 13, MUTED, "la", True)
-    hb = (56, 426, W - 40, H - 50)
-    for i in range(3):
-        y = hb[3] - i / 2 * (hb[3] - hb[1])
-        c.line([(hb[0], y), (hb[2], y)], GRID, 1)
-        c.text((hb[0] - 8, y), f"{50 * i}%", 11, MUTED, "rm")
-    hs = [r for r in host if r[0] >= t0]
-    for idx, col, name in ((2, PURPLE, "RAM"), (1, BLUE, "CPU")):
-        pts = _series_xy(smooth(hs, 300, idx), t0, t1, hb, 100)
-        for seg in _segments(pts):
-            c.line(seg, col, 2)
-    last = hs[-1] if hs else [0, None, None]
-    c.text((W - 36, 400), f"CPU {last[1] if last[1] is not None else '–'}%", 13, BLUE, "ra")
-    c.text((W - 150, 400), f"RAM {last[2] if last[2] is not None else '–'}%", 13, PURPLE, "ra")
-    _hours(c, hb[0], hb[2], hb[3] + 8, t0, t1)
+        colr = GRID if b is None else (GREEN if b >= 0.999 else (YELLOW if b >= 0.5 else RED))
+        c.rect((bx0 + i * bw + 1.5, by, bx0 + (i + 1) * bw - 1.5, by + 24), colr, 3)
+
+    # row 4: cpu/ram history + containers + workshop
+    y0, y1 = 734, H - P
+    wl = (W - 2 * P - 2 * G) * 0.46
+    wm = (W - 2 * P - 2 * G) * 0.30
+    wr = (W - 2 * P - 2 * G) - wl - wm
+    _host_chart(c, (P, y0, P + wl, y1), data["host"], t0, t1)
+    _containers_card(c, (P + wl + G, y0, P + wl + G + wm, y1), data.get("containers"))
+    _jobs_card(c, (P + wl + wm + 2 * G, y0, W - P, y1), data.get("jobs") or {})
     return c.png()
 
 
+def _spark(c: Canvas, box, values: List[float], colr):
+    k = max(1, len(values) // 30)            # ~30 Punkte: ruhige Linie
+    chunks = [values[i:i + k] for i in range(0, len(values), k)]
+    values = [None if any(v is None or v < 0 for v in ch) else sum(ch) / len(ch) for ch in chunks]
+    vals = [v for v in values if v is not None and v >= 0]
+    if len(vals) < 2:
+        return
+    lo, hi = min(vals), max(vals)
+    hi = max(hi, lo + 10)
+    x0, y0, x1, y1 = box
+    n = len(values)
+    pts = []
+    for i, v in enumerate(values):
+        if v is None or v < 0:
+            pts.append(None)
+            continue
+        pts.append((x0 + i / (n - 1) * (x1 - x0), y1 - (v - lo) / (hi - lo) * (y1 - y0)))
+    for seg in _segments(pts):
+        if len(seg) > 1:
+            c.poly(seg + [(seg[-1][0], y1), (seg[0][0], y1)], _mix(colr, CARD, 0.12))
+        c.line(seg, colr, 1.8)
+
+
+def _project_card(c: Canvas, box, p: dict, now: float):
+    x0, y0, x1, y1 = box
+    c.rect(box, CARD, 16)
+    kind = p.get("state", "ok")
+    col = _status_color(kind)
+    c.circle((x0 + 28, y0 + 30), 11, _mix(col, CARD, 0.25))
+    c.circle((x0 + 28, y0 + 30), 5.5, col)
+    c.text((x0 + 46, y0 + 30), p["name"], 17, TEXT, "lm", "bold")
+    c.text((x1 - 20, y0 + 30), p.get("state_text", ""), 12, col, "rm", "bold")
+    if p.get("ms") is not None:
+        c.text((x0 + 22, y0 + 58), f"{p['ms']}", 40, TEXT, "la", "bold")
+        c.text((x0 + 26 + c.width(f"{p['ms']}", 40, "bold"), y0 + 80), "ms", 14, MUTED, "la", "medium")
+        _spark(c, (x0 + 150, y0 + 64, x1 - 22, y0 + 108), p.get("spark") or [], ORANGE)
+    else:
+        c.text((x0 + 22, y0 + 62), p.get("big", "–"), 34, TEXT, "la", "bold")
+        c.text((x0 + 22, y0 + 104), p.get("big_label", ""), 12, MUTED)
+    stats = p.get("stats") or []
+    sw = (x1 - x0 - 44) / max(1, len(stats))
+    for i, (val, lab) in enumerate(stats):
+        sx = x0 + 22 + i * sw
+        c.text((sx, y0 + 136), val, 16, TEXT, "la", "bold")
+        c.text((sx, y0 + 162), lab.upper(), 10, FAINT, "la", "bold")
+    c.line([(x0 + 22, y1 - 40), (x1 - 22, y1 - 40)], CARD2, 1)
+    if p.get("footer"):
+        c.text((x0 + 22, y1 - 16), p["footer"], 11, MUTED, "ls")
+
+
+def _gauge(c: Canvas, center, r, frac: Optional[float], label: str, value: str):
+    c.arc(center, r, 135, 405, GRID, 9)
+    if frac is not None:
+        f = max(0.0, min(1.0, frac))
+        col = GREEN if f < 0.7 else (YELLOW if f < 0.9 else RED)
+        if f > 0.005:
+            c.arc(center, r, 135, 135 + 270 * f, col, 9)
+    c.text((center[0], center[1] - 2), value, 17, TEXT, "mm", "bold")
+    c.text((center[0], center[1] + r - 2), label.upper(), 10, MUTED, "mm", "bold")
+
+
+def _server_card(c: Canvas, box, s: dict):
+    x0, y0, x1, y1 = box
+    c.rect(box, CARD, 16)
+    _label(c, x0 + 22, y0 + 22, "Server")
+    w = x1 - x0
+    cy = y0 + 112
+    r = min(44, (w - 60) / 6.6)
+    vals = [("CPU", s.get("cpu_frac"), s.get("cpu_text", "–")), ("RAM", s.get("ram_frac"), s.get("ram_text", "–")),
+            ("Disk", s.get("disk_frac"), s.get("disk_text", "–"))]
+    for i, (lab, frac, txt) in enumerate(vals):
+        _gauge(c, (x0 + w * (i + 0.5) / 3, cy), r, frac, lab, txt)
+    c.line([(x0 + 22, y1 - 40), (x1 - 22, y1 - 40)], CARD2, 1)
+    c.text((x0 + 22, y1 - 16), s.get("footer", ""), 11, MUTED, "ls")
+
+
+def _host_chart(c: Canvas, box, host, t0, t1):
+    x0, y0, x1, y1 = box
+    c.rect(box, CARD, 16)
+    _label(c, x0 + 22, y0 + 20, "CPU / RAM · 24 h")
+    hb = (x0 + 52, y0 + 56, x1 - 22, y1 - 40)
+    for k in range(3):
+        y = hb[3] - k / 2 * (hb[3] - hb[1])
+        c.line([(hb[0], y), (hb[2], y)], GRID, 1)
+        c.text((hb[0] - 8, y), f"{50 * k}%", 11, FAINT, "rm")
+    hs = [r for r in host if r[0] >= t0]
+    for idx, col in ((2, PURPLE), (1, BLUE)):
+        for seg in _segments(_xy(smooth(hs, 300, idx), t0, t1, hb, 100)):
+            c.line(seg, col, 2)
+    last = hs[-1] if hs else [0, None, None]
+    c.text((x1 - 22, y0 + 20), f"RAM {last[2]:.0f}%" if last[2] is not None else "RAM –", 12, PURPLE, "ra", "bold")
+    c.text((x1 - 100, y0 + 20), f"CPU {last[1]:.0f}%" if last[1] is not None else "CPU –", 12, BLUE, "ra", "bold")
+    _hours(c, hb[0], hb[2], hb[3] + 10, t0, t1, 6)
+
+
+def _containers_card(c: Canvas, box, cs):
+    x0, y0, x1, y1 = box
+    c.rect(box, CARD, 16)
+    _label(c, x0 + 22, y0 + 20, "Containers")
+    if cs is None:
+        c.text((x0 + 22, y0 + 60), "not available", 13, FAINT)
+        return
+    ok = sum(1 for x in cs if x["ok"])
+    c.text((x1 - 22, y0 + 20), f"{ok}/{len(cs)} up", 12, GREEN if ok == len(cs) else RED, "ra", "bold")
+    y = y0 + 56
+    for x in cs[:9]:
+        if y > y1 - 24:
+            break
+        c.circle((x0 + 28, y + 8), 4.5, GREEN if x["ok"] else RED)
+        c.text((x0 + 42, y + 8), x["name"], 13, TEXT if x["ok"] else RED, "lm", "medium")
+        c.text((x1 - 22, y + 8), x.get("note", ""), 11, FAINT, "rm")
+        y += 26
+
+
+def _jobs_card(c: Canvas, box, jobs: dict):
+    x0, y0, x1, y1 = box
+    c.rect(box, CARD, 16)
+    _label(c, x0 + 22, y0 + 20, "Workshop")
+    if not jobs.get("ready", True):
+        c.text((x0 + 22, y0 + 60), "not set up", 13, FAINT)
+        return
+    run, q = jobs.get("running", 0), jobs.get("queued", 0)
+    c.text((x0 + 22, y0 + 50), str(run), 34, BLUE if run else TEXT, "la", "bold")
+    c.text((x0 + 22, y0 + 92), "RUNNING", 10, FAINT, "la", "bold")
+    c.text((x0 + 110, y0 + 50), str(q), 34, TEXT, "la", "bold")
+    c.text((x0 + 110, y0 + 92), "QUEUED", 10, FAINT, "la", "bold")
+    y = y0 + 124
+    colors = {"running": BLUE, "queued": MUTED, "done": PURPLE, "merged": GREEN, "answered": GREEN, "failed": RED, "stopped": FAINT, "dropped": FAINT}
+    for jid, title, status in (jobs.get("recent") or [])[:4]:
+        if y > y1 - 22:
+            break
+        col = colors.get(status, MUTED)
+        c.circle((x0 + 27, y + 8), 4, col)
+        t = title if len(title) <= 26 else title[:25] + "…"
+        c.text((x0 + 40, y + 8), f"#{jid} {t}", 12, TEXT, "lm")
+        y += 24
+
+
+# ---------------------------------------------------------------- heatmap
 def heatmap(weeks: Sequence[dict], title: str) -> bytes:
-    """weeks = GitHub /stats/commit_activity: [{"week": unix, "days": [So..Sa], "total": n}, ...] (52 Wochen)."""
+    """weeks = GitHub /stats/commit_activity: [{"week": unix, "days": [Sun..Sat], "total": n}, ...]."""
     cell, gap = 15, 4
     n = len(weeks) or 52
-    W, H = 60 + n * (cell + gap) + 30, 64 + 7 * (cell + gap) + 40
+    W, H = 70 + n * (cell + gap) + 30, 70 + 7 * (cell + gap) + 46
     c = Canvas(W, H)
-    c.rect((8, 8, W - 8, H - 8), CARD, 14)
+    c.rect((8, 8, W - 8, H - 8), CARD, 16)
     total = sum(w.get("total", 0) for w in weeks)
-    c.text((28, 22), title.upper(), 13, MUTED, "la", True)
-    c.text((W - 28, 22), f"{total} Commits im letzten Jahr", 13, TEXT, "ra")
+    _label(c, 30, 26, f"{title} · activity")
+    c.text((W - 30, 24), f"{total} commits in the last year", 13, TEXT, "ra", "medium")
     mx = max([d for w in weeks for d in w.get("days", [])] + [1])
     levels = [GRID, _mix(ORANGE, CARD, 0.3), _mix(ORANGE, CARD, 0.55), _mix(ORANGE, CARD, 0.8), ORANGE]
-    x0, y0 = 50, 56
+    x0, y0 = 60, 64
     last_month = None
     for i, w in enumerate(weeks):
         x = x0 + i * (cell + gap)
         mon = datetime.fromtimestamp(w["week"], TZ)
         if mon.month != last_month and mon.day <= 7:
-            c.text((x, y0 - 18), MONTHS[mon.month - 1], 11, MUTED)
+            c.text((x, y0 - 18), MONTHS[mon.month - 1], 11, FAINT)
             last_month = mon.month
         for d, v in enumerate(w.get("days", [0] * 7)):
             lvl = 0 if v == 0 else min(4, 1 + int(3 * v / mx))
             c.rect((x, y0 + d * (cell + gap), x + cell, y0 + d * (cell + gap) + cell), levels[lvl], 3)
-    for d, name in ((1, "Mo"), (3, "Mi"), (5, "Fr")):
-        c.text((x0 - 8, y0 + d * (cell + gap) + cell / 2), name, 11, MUTED, "rm")
-    lx = W - 70 - 5 * (cell + gap)
-    c.text((lx - 8, H - 30 + cell / 2), "weniger", 11, MUTED, "rm")
+    for d, name in ((1, "Mon"), (3, "Wed"), (5, "Fri")):
+        c.text((x0 - 10, y0 + d * (cell + gap) + cell / 2), name, 11, FAINT, "rm")
+    lx = W - 76 - 5 * (cell + gap)
+    ly = H - 36
+    c.text((lx - 8, ly + cell / 2), "less", 11, FAINT, "rm")
     for i, col in enumerate(levels):
-        c.rect((lx + i * (cell + gap), H - 30, lx + i * (cell + gap) + cell, H - 30 + cell), col, 3)
-    c.text((lx + 5 * (cell + gap) + 2, H - 30 + cell / 2), "mehr", 11, MUTED, "lm")
+        c.rect((lx + i * (cell + gap), ly, lx + i * (cell + gap) + cell, ly + cell), col, 3)
+    c.text((lx + 5 * (cell + gap) + 4, ly + cell / 2), "more", 11, FAINT, "lm")
     return c.png()

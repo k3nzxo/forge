@@ -1,4 +1,4 @@
-"""Werkstatt mit echtem git (lokales Repo als "GitHub") und nachgebautem Claude/Discord."""
+"""Workshop with real git (local repo as "GitHub") and a fake Claude/Discord."""
 import asyncio
 import os
 import subprocess
@@ -7,7 +7,7 @@ import sys
 from forge import werkstatt as ws
 from forge.state import State
 
-PROJ = {"key": "juiced", "name": "JUICED", "repo": "k3nzxo/juiced", "branch": "main", "rules": "Regel X", "deploy": {"dir": "~", "cmd": "true"}}
+PROJ = {"key": "juiced", "name": "JUICED", "repo": "k3nzxo/juiced", "branch": "main", "rules": "Rule X", "deploy": {"dir": "~", "cmd": "true"}}
 
 
 class Msg:
@@ -94,7 +94,9 @@ class Bot:
         self.channels = {}
         self.work = Chan(self)
 
-    def chan_named(self, cat, name):
+    icon_url = None
+
+    def chan_key(self, cat, name):
         return self.work
 
     def get_channel(self, cid):
@@ -128,28 +130,28 @@ def test_job_end_to_end(tmp_path, monkeypatch):
     bot, w, origin = setup(tmp_path, monkeypatch)
 
     async def go():
-        job = await w.submit("auftrag", PROJ, "Hallo-Datei anlegen", User())
+        job = await w.submit("job", PROJ, "Create hello file", User())
         await w.execute(job)
         return job
     job = asyncio.run(go())
     assert job["status"] == "done" and job["pr"] == 7 and job["session"] == "sess-1" and job["cost"] == 0.12
     branch = job["branch"]
-    assert branch.startswith("forge/1-hallo-datei-anlegen")
+    assert branch.startswith("forge/1-create-hello-file")
     msg = git("log", "-1", "--format=%B", branch, cwd=origin)
-    assert "Hallo-Datei anlegen" in msg and "Co-Authored" not in msg and "Claude" not in msg
-    assert bot.gh.opened[0]["title"] == "Hallo-Datei anlegen"
+    assert "Create hello file" in msg and "Co-Authored" not in msg and "Claude" not in msg
+    assert bot.gh.opened[0]["title"] == "Create hello file"
     thread = bot.channels[job["thread"]]
     live = thread.sent[0]
-    assert live.edits[-1]["embed"].title == "✅ #1 fertig"
-    assert "✅ Datei anlegen" in live.edits[-1]["embed"].description and "📝 hallo.txt" in live.edits[-1]["embed"].description
+    assert live.edits[-1]["embed"].title == "✅ #1 finished"
+    assert "✅ Create file" in live.edits[-1]["embed"].description and "📝 hallo.txt" in live.edits[-1]["embed"].description
     titles = [m.kw.get("embed").title for m in thread.sent if m.kw.get("embed")]
-    assert "Ergebnis" in titles and any(t.startswith("Pull Request #7") for t in titles)
+    assert "Result" in titles and any(t.startswith("Pull request #7") for t in titles)
     view = thread.sent[-1].kw["view"]
     assert {c.custom_id for c in view.children if c.custom_id} == {"forge:merge:1", "forge:drop:1"}
 
     # im Thread weiterschreiben: gleicher Zweig, gleiche Sitzung, PR wird aktualisiert
     async def more():
-        await w.follow(job, "Noch eine Zeile", thread)
+        await w.follow(job, "One more line", thread)
         await w.execute(job)
     asyncio.run(more())
     assert job["status"] == "done" and len(bot.gh.opened) == 1 and job["runs"] == 2
@@ -164,7 +166,7 @@ def test_question_changes_nothing(tmp_path, monkeypatch):
     bot, w, origin = setup(tmp_path, monkeypatch)
 
     async def go():
-        job = await w.submit("frage", PROJ, "Frage: was macht README?", User())
+        job = await w.submit("ask", PROJ, "Question: what does README do?", User())
         await w.execute(job)
         return job
     job = asyncio.run(go())
@@ -172,14 +174,14 @@ def test_question_changes_nothing(tmp_path, monkeypatch):
     thread = bot.channels[job["thread"]]
     assert any("42" in (m.kw.get("embed").description or "") for m in thread.sent if m.kw.get("embed"))
     cmd = w.command(job, PROJ)
-    assert "--disallowedTools" in cmd and "--resume" in cmd and "Regel X" in cmd[cmd.index("--append-system-prompt") + 1]
+    assert "--disallowedTools" in cmd and "--resume" in cmd and "Rule X" in cmd[cmd.index("--append-system-prompt") + 1]
 
 
 def test_not_configured(tmp_path, monkeypatch):
     bot, w, _ = setup(tmp_path, monkeypatch)
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN")
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    assert "Claude-Zugang" in w.problem()
+    assert "No Claude access" in w.problem()
 
 
 def test_steps():
@@ -187,4 +189,4 @@ def test_steps():
     r.feed({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": "/w/1/api/x.py"}},
                                                          {"type": "tool_use", "name": "Bash", "input": {"command": "cd api &&\n pytest -q"}}]}}, "/w/1")
     assert r.steps == ["✏️ api/x.py", "▶️ `cd api && pytest -q`"]
-    assert ws.slug("Füge Dark-Mode hinzu!!") == "f-ge-dark-mode-hinzu"
+    assert ws.slug("Add Dark-Mode!!") == "add-dark-mode"
