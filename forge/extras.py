@@ -620,7 +620,11 @@ class Extras:
 
     # ------------------------------------------------------------ offsite backup
     async def offsite_backup(self, p: dict, by=None) -> Optional[dict]:
-        code, out = await self.deployer_call("POST", f"offsite/{p['key']}", timeout=3600)
+        for _ in range(40):                       # another action is running: wait for it instead of failing
+            code, out = await self.deployer_call("POST", f"offsite/{p['key']}", timeout=3600)
+            if not (code is None and any("deployer: 409" in line for line in out)):
+                break
+            await asyncio.sleep(30)
         st = self.state.project(p["key"])
         if code is None and any("not configured" in line or "deployer: 404" in line for line in out):
             st["offsite"] = {"configured": False, "at": time.time()}

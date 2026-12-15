@@ -261,3 +261,29 @@ def test_restart_noise_is_not_an_error():
     assert [t for _, t, _ in logscan.scan(text)] == ["HTTP 500 on GET /api/x"]
     assert dk.fresh({"status": "Up 21 seconds"}) and dk.fresh({"status": "Up About a minute"}) and dk.fresh({"status": "Up 2 minutes"})
     assert not dk.fresh({"status": "Up 3 minutes"}) and not dk.fresh({"status": "Up 5 weeks (healthy)"})
+
+
+def test_offsite_waits_while_deployer_is_busy(monkeypatch):
+    import asyncio as aio
+    from forge import extras
+    calls = []
+
+    class B(extras.Extras):
+        def __init__(self):
+            self.state = type("S", (), {"data": {}, "project": lambda s, k: s.data.setdefault(k, {}), "save": lambda s: None})()
+
+        async def deployer_call(self, *a, **k):
+            calls.append(1)
+            return (None, ["deployer: 409 another action is running"]) if len(calls) < 3 else (0, ["OFFSITE_OK"])
+
+        async def alert(self, *a, **k):
+            raise AssertionError("no alert expected")
+
+        def title(self, p):
+            return p["key"]
+
+    async def fast(_):
+        return None
+    monkeypatch.setattr(extras.asyncio, "sleep", fast)
+    res = aio.run(B().offsite_backup({"key": "juiced"}))
+    assert res["ok"] and len(calls) == 3
