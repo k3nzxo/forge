@@ -43,19 +43,25 @@ def dashboard(bot, fname: str) -> dui.LayoutView:
     now = time.time()
     v = dui.LayoutView(timeout=None)
     c = dui.Container(accent_colour=discord.Colour(ACCENT[kind]))
-    head = f"## {STATE_ICON[kind]} {label}"
+    head = f"# {STATE_ICON[kind]} {label}"
     if problems:
         head += "\n" + "\n".join(f"- {p}" for p in problems[:6])
-    head += f"\n-# Live · updated {ui.ts(now)} · the board redraws every minute"
+    head += f"\n-# Live · updated {ui.ts(now)}"
     c.add_item(dui.TextDisplay(head))
-    c.add_item(dui.MediaGallery(discord.MediaGalleryItem(f"attachment://{fname}", description="kenzxo.dev status board")))
-    c.add_item(dui.TextDisplay(bot.dashboard_lines()))
+    for p in bot.projects:
+        c.add_item(dui.Separator())
+        c.add_item(dui.TextDisplay(bot.dashboard_block(p)))
     c.add_item(dui.Separator())
-    links = [link(bot.title(p), p["site"], p.get("emoji")) for p in bot.projects if p.get("site")][:2]
+    c.add_item(dui.TextDisplay(bot.server_block()))
+    c.add_item(dui.MediaGallery(discord.MediaGalleryItem(f"attachment://{fname}", description="Response time, availability, CPU/RAM")))
+    c.add_item(dui.TextDisplay("### 🔧 Workshop\n" + bot.workshop_summary()))
+    c.add_item(dui.Separator())
+    links = [link(bot.title(p), p["site"], p.get("emoji")) for p in bot.projects if p.get("site")][:1]
     c.add_item(row(button("Refresh", "forge:refresh:dash", "🔄"),
+                   button("Full board", "forge:fullboard:x", "🖼️"),
                    *links,
-                   link("Control panel", chan_url(bot.chan(None, "control")), "🎛️") if bot.chan(None, "control") else None,
-                   link("Task board", chan_url(bot.chan_key("workshop", "board")), "📋") if bot.chan_key("workshop", "board") else None))
+                   link("Control", chan_url(bot.chan(None, "control")), "⚡") if bot.chan(None, "control") else None,
+                   link("Board", chan_url(bot.chan_key("workshop", "board")), "📋") if bot.chan_key("workshop", "board") else None))
     v.add_item(c)
     return v
 

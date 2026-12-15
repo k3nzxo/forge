@@ -156,11 +156,11 @@ def _blocks(series, t0, t1, n) -> List[Optional[float]]:
     return [None if not tot[i] else ok[i] / tot[i] for i in range(n)]
 
 
-def _hours(c: Canvas, x0, x1, y, t0, t1, every_h=3):
+def _hours(c: Canvas, x0, x1, y, t0, t1, every_h=3, size=11):
     t = datetime.fromtimestamp(t0, TZ).replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
     while t.timestamp() < t1:
         if t.hour % every_h == 0:
-            c.text((x0 + (t.timestamp() - t0) / (t1 - t0) * (x1 - x0), y), t.strftime("%H:%M"), 11, FAINT, "ma")
+            c.text((x0 + (t.timestamp() - t0) / (t1 - t0) * (x1 - x0), y), t.strftime("%H:%M"), size, FAINT, "ma")
         t += timedelta(hours=1)
 
 
@@ -398,6 +398,79 @@ def _jobs_card(c: Canvas, box, jobs: dict):
         t = title if len(title) <= 26 else title[:25] + "…"
         c.text((x0 + 40, y + 8), f"#{jid} {t}", 12, TEXT, "lm")
         y += 24
+
+
+# ---------------------------------------------------------------- live charts (dashboard, readable inline)
+def live(health: Dict[str, Tuple[str, list]], host: list, now: float) -> bytes:
+    """Charts only, with big type: Discord shows images at ~550 px, so everything here must survive scaling down."""
+    W, H, P, G = 800, 500, 16, 14
+    c = Canvas(W, H)
+    t1, t0 = now, now - 86400
+    big, mid, small = 19, 16, 14
+
+    # response time
+    y0, y1 = P, 282
+    c.rect((P, y0, W - P, y1), CARD, 14)
+    c.text((P + 18, y0 + 16), "RESPONSE TIME · 24H", mid, MUTED, "la", "bold")
+    box = (P + 58, y0 + 56, W - P - 18, y1 - 38)
+    allms = sorted(ms for _, (_, s_) in health.items() for t, ms in s_ if ms >= 0 and t >= t0)
+    p95 = allms[int(len(allms) * 0.95)] if allms else 100
+    vmax = int(max(100, -(-p95 * 1.3 // 100) * 100))
+    for k in range(3):
+        y = box[3] - k / 2 * (box[3] - box[1])
+        c.line([(box[0], y), (box[2], y)], GRID, 1)
+        c.text((box[0] - 10, y), f"{int(vmax * k / 2)}", small, FAINT, "rm")
+    _hours(c, box[0], box[2], box[3] + 10, t0, t1, 6, small)
+    lx = W - P - 18
+    for n, (key, (name, s_)) in enumerate(health.items()):
+        colr = LINE_COLORS[n % len(LINE_COLORS)]
+        s_ = [r for r in s_ if r[0] >= t0]
+        for t, ms in s_:
+            if ms < 0:
+                x = box[0] + (t - t0) / (t1 - t0) * (box[2] - box[0])
+                c.rect((x - 2, box[1], x + 2, box[3]), _mix(RED, CARD, 0.6))
+        for seg in _segments(_xy(smooth(s_, 600), t0, t1, box, vmax)):
+            if n == 0 and len(seg) > 1:
+                c.poly(seg + [(seg[-1][0], box[3]), (seg[0][0], box[3])], _mix(colr, CARD, 0.16))
+            c.line(seg, colr, 3)
+        ok = sorted(ms for _, ms in s_ if ms >= 0)
+        txt = f"{name}  avg {int(sum(ok) / len(ok))} ms" if ok else f"{name}  no data yet"
+        c.text((lx, y0 + 16), txt, mid, colr, "ra", "bold")
+        lx -= c.width(txt, mid, "bold") + 24
+
+    # availability
+    y0, y1 = 282 + G, 282 + G + 82
+    c.rect((P, y0, W - P, y1), CARD, 14)
+    first = next(iter(health.values()), ("", []))
+    s24 = [r for r in first[1] if r[0] >= t0]
+    up = 100 * sum(1 for _, ms in s24 if ms >= 0) / len(s24) if s24 else None
+    c.text((P + 18, y0 + 14), "AVAILABILITY · 24H", mid, MUTED, "la", "bold")
+    if up is not None:
+        c.text((W - P - 18, y0 + 12), f"{up:.2f} %", big, GREEN if up >= 99.9 else (YELLOW if up >= 99 else RED), "ra", "bold")
+    n = 48
+    bx0, bx1, by = P + 18, W - P - 18, y0 + 44
+    bw = (bx1 - bx0) / n
+    for i, b in enumerate(_blocks(s24, t0, t1, n)):
+        colr = GRID if b is None else (GREEN if b >= 0.999 else (YELLOW if b >= 0.5 else RED))
+        c.rect((bx0 + i * bw + 2, by, bx0 + (i + 1) * bw - 2, by + 24), colr, 4)
+
+    # cpu / ram
+    y0, y1 = 282 + 2 * G + 82, H - P
+    c.rect((P, y0, W - P, y1), CARD, 14)
+    c.text((P + 18, y0 + 14), "CPU / RAM · 24H", mid, MUTED, "la", "bold")
+    hb = (P + 18, y0 + 44, W - P - 18, y1 - 14)
+    c.line([(hb[0], hb[1]), (hb[2], hb[1])], GRID, 1)
+    c.line([(hb[0], hb[3]), (hb[2], hb[3])], GRID, 1)
+    hs = [r for r in host if r[0] >= t0]
+    for idx, col in ((2, PURPLE), (1, BLUE)):
+        for seg in _segments(_xy(smooth(hs, 600, idx), t0, t1, hb, 100)):
+            c.line(seg, col, 2.6)
+    last = hs[-1] if hs else [0, None, None]
+    ram = f"RAM {last[2]:.0f} %" if last[2] is not None else "RAM –"
+    c.text((W - P - 18, y0 + 14), ram, mid, PURPLE, "ra", "bold")
+    c.text((W - P - 18 - c.width(ram, mid, "bold") - 20, y0 + 14), f"CPU {last[1]:.0f} %" if last[1] is not None else "CPU –",
+           mid, BLUE, "ra", "bold")
+    return c.png()
 
 
 # ---------------------------------------------------------------- heatmap

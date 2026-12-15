@@ -217,6 +217,10 @@ def test_dashboard_and_status(tmp_path):
     assert data["containers"] == [{"name": "juiced/api", "ok": True, "note": "5 weeks"}]
     png = fb.charts.board(data)
     assert png[:4] == b"\x89PNG"
+    assert fb.charts.live(data["health"], data["host"], now)[:4] == b"\x89PNG"
+    block = b.dashboard_block(PJ)
+    assert "### 🧃 juiced.team  ·  🟢 Online" in block and "**98 ms** · **99.17 %** 24h" in block and "🟢 api" in block
+    assert "CPU **12 %**" in b.server_block()
     pe = b.project_embed(PJ)
     pf = {x.name: x.value for x in pe.fields}
     assert "Multi-POV" in pf["🚀 Recent deploys"] and "1m 14s" in pf["🚀 Recent deploys"]

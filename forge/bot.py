@@ -31,16 +31,16 @@ ASSETS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))
 
 # (key, name, old names, topic, read only)
 HQ = [("dashboard", "📊・dashboard", ["dashboard"], "Everything live at a glance", True),
-      ("control", "🎛・control", [], "Control panel: deploy, restart, logs, hand work to Claude workers", True),
+      ("control", "⚡・control", ["🎛・control"], "Control panel: deploy, restart, logs, hand work to Claude workers", True),
       ("feed", "📰・feed", ["feed"], "Everything from every project, one line each · weekly report on Mondays", True),
       ("deploys", "🚀・deploys", ["deploys"], "What is going live and what went live", True),
       ("alerts", "🚨・alerts", ["alerts"], "Site down, container down, backup missing, disk almost full", True)]
 PROJECT_CHANNELS = [("commits", "📝・commits", ["commits"], "Every push to the main branch", True),
                     ("github", "🔀・pull-requests", ["github"], "Pull requests and issues", True),
                     ("status", "📈・status", ["server"], "Project status, kept up to date", True)]
-WORKSHOP = [("jobs", "🛠・jobs", ["auftraege"], "Claude workers: one thread per job. Start one in #control or with /job", True),
+WORKSHOP = [("jobs", "🔧・jobs", ["auftraege", "🛠・jobs"], "Claude workers: one thread per job. Start one in #control or with /job", True),
             ("board", "📋・board", [], "Task board: collect work and hand it to a worker with one click", True)]
-SYSTEM = [("commands", "⌨・commands", ["befehle"], "Slash commands · /help shows everything", False),
+SYSTEM = [("commands", "💬・commands", ["befehle", "⌨・commands"], "Slash commands · /help shows everything", False),
           ("audit", "🧾・audit", [], "Everything Forge did on your behalf, with full output", True)]
 DEPLOY_TIMEOUT = 900     # a deploy taking longer than this counts as stuck (s)
 DEPLOY_NO_RESTART = 240  # no container rebuilt, site is up: report as done after this long
@@ -172,9 +172,9 @@ class Forge(discord.Client):
 
     # ------------------------------------------------------------ channels
     def layout(self) -> List[Tuple[str, str, List[str], list]]:
-        return ([("hq", "⚒ HQ", ["ÜBERSICHT"], HQ)]
-                + [(p["key"], f"{p.get('emoji', '◆')} {self.title(p).upper()}", [p["name"]], PROJECT_CHANNELS) for p in self.projects]
-                + [("workshop", "🛠 WORKSHOP", ["WERKSTATT"], WORKSHOP), ("system", "🤖 SYSTEM", ["BOT"], SYSTEM)])
+        return ([("hq", "📡 HQ", ["ÜBERSICHT", "⚒ HQ"], HQ)]
+                + [(p["key"], f"{p.get('cat_emoji') or p.get('emoji', '◆')} {self.title(p).upper()}", [p["name"], f"{p.get('emoji', '◆')} {self.title(p).upper()}"], PROJECT_CHANNELS) for p in self.projects]
+                + [("workshop", "🔧 WORKSHOP", ["WERKSTATT", "🛠 WORKSHOP"], WORKSHOP), ("system", "🤖 SYSTEM", ["BOT"], SYSTEM)])
 
     def overwrites(self, guild: discord.Guild) -> dict:
         return {guild.default_role: discord.PermissionOverwrite(send_messages=False, add_reactions=False, create_public_threads=False,
@@ -657,6 +657,69 @@ class Forge(discord.Client):
         lines.append("🛠️ **Workshop** · " + self.workshop_summary())
         return "\n".join(lines)
 
+    def dashboard_block(self, p: dict) -> str:
+        """Per project for the dashboard: big number, status, details, containers."""
+        st, now, key = self.state.project(p["key"]), time.time(), p["key"]
+        head = f"### {p.get('emoji', '◆')} {self.title(p)}"
+        inc, lh = st.get("incident"), self.last_health.get(key)
+        if key in self.deploying:
+            state = "🔨 Deploying"
+        elif p.get("health"):
+            state = f"🔴 Down for {ui.dur(now - inc['since'])} · {inc.get('error')}" if inc else (
+                "🟢 Online" if lh and lh[0] else (f"🟡 {lh[2]}" if lh else "⚪ checking"))
+        else:
+            state = "🟢 Running"
+        lines = [f"{head}  ·  {state}"]
+        if p.get("health"):
+            up24, up7 = self.history.uptime(key, now - 86400), self.history.uptime(key, now - 7 * 86400)
+            nums = []
+            if lh and lh[0]:
+                nums.append(f"**{lh[1]} ms**")
+            if up24 is not None:
+                nums.append(f"**{up24:.2f} %** 24h")
+            if up7 is not None:
+                nums.append(f"**{up7:.2f} %** 7d")
+            if nums:
+                lines.append(" · ".join(nums))
+        sub = []
+        live = st.get("deployed")
+        if live:
+            sub.append(f"live `{live['sha'][:7]}` {ui.ts(live['at'])}")
+        act = st.get("activity")
+        if act:
+            sub.append(f"{act['today']} commits today · {act['week']} this week")
+        prs = sum(v == "open" for v in (st.get("prs") or {}).values())
+        if prs:
+            sub.append(f"[{ui.plural(prs, 'open PR')}](https://github.com/{p['repo']}/pulls)")
+        if sub:
+            lines.append(" · ".join(sub))
+        if self.containers is not None and p.get("compose"):
+            cs = [c for c in self.containers if c["project"] == p["compose"]]
+            if cs:
+                lines.append("-# " + "  ".join(f"{'🟢' if not docker.bad(c) else '🔴'} {c['service']}" for c in cs))
+        return "\n".join(lines)
+
+    def server_block(self) -> str:
+        h, parts = self.host_now, []
+        if h.get("cpu") is not None:
+            parts.append(f"CPU **{h['cpu']:.0f} %** `{ui.bar(h['cpu'] / 100, 8)}`")
+        if h.get("mem"):
+            u, t = h["mem"]
+            parts.append(f"RAM **{100 * u / t:.0f} %** `{ui.bar(u / t, 8)}`")
+        d = self.disk()
+        if d:
+            parts.append(f"Disk **{100 * (1 - d[0] / d[1]):.0f} %** `{ui.bar(1 - d[0] / d[1], 8)}`")
+        sub = []
+        if h.get("mem"):
+            sub.append(f"RAM {ui.gb(h['mem'][0])} / {ui.gb(h['mem'][1])}")
+        if d:
+            sub.append(f"{ui.gb(d[0])} free")
+        if h.get("load"):
+            sub.append(f"load {h['load'][0]:.2f}")
+        if h.get("uptime"):
+            sub.append(f"up {ui.dur(h['uptime'])}")
+        return "### 🖥️ Server\n" + ("\n".join(parts) or "–") + ("\n-# " + " · ".join(sub) if sub else "")
+
     def disk(self) -> Optional[Tuple[int, int]]:
         return next((x for x in (checks.disk(p["git_dir"]) for p in self.projects if p.get("git_dir")) if x), None)
 
@@ -766,8 +829,10 @@ class Forge(discord.Client):
                 await ch.get_partial_message(old).delete()
             except discord.HTTPException:
                 pass
-        png = await asyncio.to_thread(charts.board, self.board_data())
-        fname = f"board-{int(time.time())}.png"
+        now = time.time()
+        health = {p["key"]: (site_name(p), self.history.since(p["key"], now - 86400)) for p in self.projects if p.get("health")}
+        png = await asyncio.to_thread(charts.live, health, self.history.host, now)
+        fname = f"live-{int(now)}.png"
         await self.upsert(ch, "dash_v2", make_file=lambda: discord.File(io.BytesIO(png), fname), view=panels.dashboard(self, fname))
 
     async def update_panels(self):
@@ -1039,6 +1104,11 @@ class Forge(discord.Client):
             if time.time() - self.refresh_at.get(args[0], 0) > 10:
                 self.refresh_at[args[0]] = time.time()
                 await (self.update_dashboard() if args[0] == "dash" else self.update_panels())
+            return
+        if act == "fullboard":
+            await i.response.defer(ephemeral=True, thinking=True)
+            png = await asyncio.to_thread(charts.board, self.board_data())
+            await i.followup.send(file=discord.File(io.BytesIO(png), "board.png"), ephemeral=True)
             return
         if not self.is_owner(i.user):
             await i.response.send_message("Only the server owner can do that.", ephemeral=True)

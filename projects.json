@@ -31,6 +31,7 @@
     },
     "rules": "Project: this Discord bot (Python, discord.py). Tests: python -m pytest -q. All bot texts in English.",
     "title": "Forge",
-    "emoji": "⚒️"
+    "emoji": "⚒️",
+    "cat_emoji": "🔥"
   }
 ]
