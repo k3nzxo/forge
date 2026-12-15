@@ -370,3 +370,13 @@ def test_forge_finishes_its_own_deploy_card_after_restart(tmp_path):
     b.chan_key = lambda ck, k: Ch()
     asyncio.run(b.finish_open_action())
     assert edited["e"].title == "✅ Deploy Forge done" and "open_action" not in b.state.data
+
+
+def test_look_rules_and_job_dir(tmp_path):
+    from forge import look, werkstatt
+    assert "look up" in werkstatt.LOOK_RULES
+    assert look.job_root("/work/jobs/12/web/src") == "/work/jobs/12"
+    import json as j
+    p = next(x for x in j.load(open("projects.json", encoding="utf-8")) if x["key"] == "juiced")
+    assert {x["name"] for x in p["dev"]["procs"]} == {"api", "web"} and "{name}" in p["dev"]["login"]
+    assert look.fill(p["dev"]["env"]["DATABASE_URL"], {"dev": "/work/jobs/3-dev"}) == "sqlite:////work/jobs/3-dev/dev.db"

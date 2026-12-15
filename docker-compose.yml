@@ -51,7 +51,8 @@ services:
     volumes:
       - ./work:/work
       - ./data/claude:/home/forge/.claude     # conversations, so "keep writing in the thread" works
-    mem_limit: 1536m
+    mem_limit: 2g                             # Claude + the project running locally + headless Chromium (`look`)
+    shm_size: 256m
     cpus: 1.5
     logging: *logs
     networks: [workers]

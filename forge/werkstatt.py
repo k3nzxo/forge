@@ -38,6 +38,18 @@ KIND_RULES = {
     "review": "Review the changes of this pull request (git diff origin/{base}...HEAD) for bugs, security problems and unclear code. "
               "Do not change anything. List findings by severity, each with file:line and one sentence on why it is a problem.",
 }
+# projects with a local dev setup (projects.json "dev"): the worker has a browser and must use it
+LOOK_RULES = """You have a real browser: the `look` command (run `look --help` once). `look up` starts this project locally inside your
+container, with its own database full of demo data (nothing live is touched); `look shot <path>` opens a page in Chromium, can
+click/hover/type/scroll first, saves a PNG and prints JavaScript errors and failed requests. Open the PNG with the Read tool to see it.
+For anything a user can see (layout, styling, dropdowns, buttons, texts, flows, errors in the browser):
+1. Reproduce it first: `look up`, then screenshot the exact place (with the clicks needed to open it) and look at the image.
+   Save the screenshot that shows the problem as before-<what>. If you cannot reproduce it, say so and say what you tried.
+2. Fix it, then check again with the same steps on desktop AND with --mobile. Save the final proof as after-<what>
+   (after-<what>-mobile for the phone). Iterate until the image shows it is right, not until the code looks right.
+3. Check that nothing else broke on that page (errors list empty, neighbouring elements fine).
+Forge posts before-*/after-* screenshots in the thread, so keep them few and meaningful (at most 8). Run `look down` when done.
+If the owner attached screenshots, compare yours with theirs."""
 # questions that belong to no project: no repository, the worker may look things up on the web
 GENERAL = {"key": "general", "name": "general", "title": "General", "emoji": "💡", "general": True}
 GENERAL_RULES = """You are the Forge assistant on a server, unattended: nobody can answer questions while you work.
@@ -328,7 +340,7 @@ class Werkstatt:
         self.exit = (None, [])
         if self.runner_url:
             async with self.session.post(f"{self.runner_url}/run", headers=self.runner_headers(),
-                                         json={"args": cmd, "cwd": wt, "job": job["id"]},
+                                         json={"args": cmd, "cwd": wt, "job": job["id"], "project": job.get("project", "")},
                                          timeout=aiohttp.ClientTimeout(total=None, sock_read=MAX_RUNTIME)) as r:
                 if r.status != 200:
                     self.exit = (1, [f"runner: {r.status} {await r.text()}"])
@@ -342,6 +354,7 @@ class Werkstatt:
             return
         env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
         env["CI"] = "1"
+        env["FORGE_JOB"], env["FORGE_PROJECT"] = job["id"], job.get("project", "")
         self.proc = await asyncio.create_subprocess_exec(*cmd, cwd=wt, env=env, limit=32 * 1024 * 1024,
                                                          stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                                                          start_new_session=True)
@@ -449,7 +462,8 @@ class Werkstatt:
     def command(self, job: dict, project: dict) -> List[str]:
         memory = getattr(self.bot, "memory_prompt", lambda key: "")(project["key"])
         rules = GENERAL_RULES if project.get("general") else "\n\n".join(
-            x for x in (BASE_RULES, project.get("rules", ""), memory, KIND_RULES[job["kind"]].format(base=project.get("branch", "main"))) if x)
+            x for x in (BASE_RULES, project.get("rules", ""), LOOK_RULES if project.get("dev") else "", memory,
+                        KIND_RULES[job["kind"]].format(base=project.get("branch", "main"))) if x)
         cmd = [*self.claude_cmd, "-p", job["next"], "--output-format", "stream-json", "--verbose",
                "--permission-mode", "bypassPermissions", "--append-system-prompt", rules]
         if job["kind"] != "job":
@@ -562,8 +576,31 @@ class Werkstatt:
             if last:
                 e.set_footer(text=f"{ui.dur(time.time() - run.started)} · {ui.plural(len(run.steps), 'step')} · ≈ ${job.get('cost', 0):.2f} so far")
             await self.say(job, embed=e, view=view if last and not extra else None, ping=n == 0)
+        await self.post_shots(job)
         if extra:
             await self.say(job, embed=extra, view=view)
+
+    async def post_shots(self, job: dict):
+        """Screenshots the worker saved as before-*/after-* (look shot --out ...): post them once, then move them aside."""
+        d = os.path.join(WORK, "jobs", f"{job['id']}-shots")
+        try:
+            names = sorted(f for f in os.listdir(d) if f.endswith(".png") and f.startswith(("before-", "after-")))
+        except OSError:
+            return
+        if not names:
+            return
+        names = sorted(names, key=lambda f: (not f.startswith("before-"), f))[:10]
+        t = await self.thread(job)
+        if t is not None:
+            try:
+                await t.send(f"📸 What the worker saw in the browser ({len(names)})",
+                             files=[discord.File(os.path.join(d, f), f) for f in names])
+            except discord.HTTPException as e:
+                log.warning("posting screenshots: %s", e)
+        posted = os.path.join(d, "posted", str(int(time.time())))
+        os.makedirs(posted, exist_ok=True)
+        for f in names:
+            shutil.move(os.path.join(d, f), os.path.join(posted, f))
 
     async def deliver(self, job: dict, project: dict, wt: str, answer: str, run: Run):
         env, base = git_env(self.token), project.get("branch", "main")
@@ -668,6 +705,8 @@ class Werkstatt:
         await self.changed()
 
     async def cleanup(self, job: dict):
+        for extra in ("dev", "shots"):                 # local dev database and screenshots of the job
+            shutil.rmtree(os.path.join(WORK, "jobs", f"{job['id']}-{extra}"), ignore_errors=True)
         if job["project"] == GENERAL["key"]:
             shutil.rmtree(os.path.join(WORK, "jobs", job["id"]), ignore_errors=True)
             return

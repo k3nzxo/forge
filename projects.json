@@ -45,7 +45,25 @@
       "/en/",
       "/de/",
       "/en/team/"
-    ]
+    ],
+    "dev": {
+      "python": "api/requirements.txt",
+      "node": ["web"],
+      "env": {
+        "ENV": "dev", "DEV_LOGIN": "1", "DATABASE_URL": "sqlite:///{dev}/dev.db", "VOD_DIR": "{dev}/vods",
+        "VOD_MIN_FREE_GB": "0", "WEEKLY_ENABLED": "0", "POV_SYNC": "0", "HIGHLIGHT_CUT": "0",
+        "DISCORD_BOT_TOKEN": "", "RAIDHELPER_API_KEY": "", "PYTHONPATH": "{root}/api"
+      },
+      "procs": [
+        {"name": "api", "cwd": "api", "port": 8010, "before": "python tools/demo_data.py",
+         "cmd": "python -m uvicorn tools.dev_app:app --host 127.0.0.1 --port 8010"},
+        {"name": "web", "cwd": "web", "port": 4321, "cmd": "npx astro dev --host 127.0.0.1 --port 4321"}
+      ],
+      "url": "http://127.0.0.1:4321",
+      "login": "/api/auth/dev-login?name={name}&rank={rank}&coach={coach}",
+      "people": ["tester (developer)", "Moss (leader)", "Ash (vice, healer coach)", "Fern (admin, nameless coach)",
+                 "Flint", "Iris", "Jade", "Lotus", "Onyx", "Rook", "Sable", "Wren (members)", "Quill (guest)"]
+    }
   },
   {
     "key": "forge",

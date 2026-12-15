@@ -12,6 +12,8 @@ import signal
 
 from aiohttp import web
 
+from . import look
+
 WORK = os.environ.get("WORK_DIR", "/work")
 SECRET = os.environ.get("RUNNER_SECRET", "")
 CWD = re.compile(r"^/work/jobs/\d+$")
@@ -31,6 +33,7 @@ async def run(req: web.Request) -> web.StreamResponse:
         return web.Response(status=400, text="bad request")
     env = {k: v for k, v in os.environ.items() if k not in ("RUNNER_SECRET",)}
     env["CI"] = "1"
+    env["FORGE_JOB"], env["FORGE_PROJECT"] = job, re.sub(r"[^a-z0-9_-]", "", str(body.get("project", "")))
     proc = await asyncio.create_subprocess_exec(*args, cwd=cwd, env=env, limit=32 * 1024 * 1024, start_new_session=True,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     RUNNING[job] = proc
@@ -53,6 +56,7 @@ async def run(req: web.Request) -> web.StreamResponse:
     finally:
         RUNNING.pop(job, None)
         await asyncio.wait([et], timeout=2)
+        await asyncio.to_thread(look.down, cwd)          # dev servers the worker started with `look up`
     await resp.write(json.dumps({"type": "__exit__", "code": proc.returncode, "stderr": err}).encode() + b"\n")
     await resp.write_eof()
     return resp
