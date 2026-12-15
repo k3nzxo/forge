@@ -1,6 +1,9 @@
 FROM docker:28-cli
+# same home directory as on the server: ssh reads ~/.ssh/config (github-juiced, github-forge …) from the user's
+# home in /etc/passwd, not from $HOME
+ARG HOME_DIR=/home/forge
 RUN apk add --no-cache python3 py3-aiohttp git openssh-client \
- && adduser -D -u 1000 forge
+ && adduser -D -u 1000 -h "$HOME_DIR" forge
 COPY forge/deployer.py /app/deployer.py
 ENV PYTHONUNBUFFERED=1
 ENTRYPOINT ["python3", "/app/deployer.py"]

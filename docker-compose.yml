@@ -73,6 +73,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.deployer
+      args:
+        HOME_DIR: ${HOME}
     restart: unless-stopped
     user: "1000:1000"
     group_add: ["${DOCKER_GID:-982}"]
