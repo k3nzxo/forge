@@ -350,3 +350,23 @@ def test_follow_up_offered_in_closed_thread(tmp_path):
     text, view = sent[0]
     assert "merged" in text and view.children[0].custom_id == "forge:followup:5"
     assert job["followup"]["text"] == "also fix the footer" and job["status"] == "merged"
+
+
+def test_forge_finishes_its_own_deploy_card_after_restart(tmp_path):
+    import discord as d
+    b = make(tmp_path, projects=(dict(P, key="forge", compose="forge", deploy={"dir": "~/forge", "cmd": "x"}),))
+    b.state.set("open_action", {"msg": 9, "what": "Deploy Forge", "key": "forge", "path": "deploy/forge", "at": time.time() - 40})
+    edited = {}
+
+    class Msg:
+        embeds = [d.Embed(title="🔨 Deploy Forge …")]
+
+        async def edit(self, embed=None):
+            edited["e"] = embed
+
+    class Ch:
+        async def fetch_message(self, mid):
+            return Msg()
+    b.chan_key = lambda ck, k: Ch()
+    asyncio.run(b.finish_open_action())
+    assert edited["e"].title == "✅ Deploy Forge done" and "open_action" not in b.state.data

@@ -177,6 +177,7 @@ class Forge(Ops, Extras, Tidy, discord.Client):
         await self.ensure_icon(guild)
         await self.ensure_roles(guild)
         await self.werkstatt.check_runner()
+        await self.finish_open_action()
         self.tree.copy_global_to(guild=guild)      # commands only on this server, never global
         await self.tree.sync(guild=guild)
         log.info("ready on %s (%s)", guild.name, guild.id)
@@ -1187,6 +1188,9 @@ class Forge(Ops, Extras, Tidy, discord.Client):
                 return
             out.append(f"snapshot {name} saved")
             e.title = f"🔨 {what} …"
+        if msg:        # remembered: if Forge restarts itself during this (deploy of Forge), it finishes the card afterwards
+            self.state.set("open_action", {"msg": msg.id, "what": what, "key": p["key"], "path": path, "at": t0})
+            self.state.save()
         try:
             async with self.session.post(f"{self.deployer.rstrip('/')}/{path}",
                                          headers={"X-Forge-Secret": os.environ.get("DEPLOY_SECRET", "")},
@@ -1213,8 +1217,34 @@ class Forge(Ops, Extras, Tidy, discord.Client):
         e.set_footer(text=f"took {ui.dur(time.time() - t0)}" + (" · the live status follows in #deploys" if ok and "deploy/" in path else ""))
         if msg:
             await self.attempt(msg.edit(embed=e), "action result")
+        self.state.data.pop("open_action", None)
+        self.state.save()
 
-    # ------------------------------------------------------------ buttons and selects
+    async def finish_open_action(self):
+        """An action card that never got its result because Forge restarted (its own deploy): finish it now."""
+        act = self.state.data.pop("open_action", None)
+        if not act:
+            return
+        self.state.save()
+        ch = self.chan_key("system", "audit")
+        try:
+            msg = await ch.fetch_message(act["msg"]) if ch else None
+        except discord.HTTPException:
+            msg = None
+        if msg is None or not msg.embeds:
+            return
+        e = msg.embeds[0]
+        p = self.by_key.get(act["key"]) or {}
+        mine = act["path"] == f"deploy/{act['key']}" and p.get("compose") == "forge"
+        sha = gitref.head_sha(p.get("git_dir") or "") if mine else None
+        if mine:
+            e.title, e.color = f"✅ {act['what']} done", ui.GREEN
+            e.set_footer(text=f"took {ui.dur(time.time() - act['at'])} · Forge restarted itself and runs"
+                              + (f" {sha[:7]}" if sha else "") + " now")
+        else:
+            e.title, e.color = f"⚠️ {act['what']}: result unknown", ui.YELLOW
+            e.set_footer(text="Forge restarted while this ran · check #deploys and the containers")
+        await self.attempt(msg.edit(embed=e), "finish open action")
     async def on_interaction(self, i: discord.Interaction):
         if i.type != discord.InteractionType.component:
             return
