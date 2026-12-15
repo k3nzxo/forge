@@ -273,8 +273,8 @@ def test_commands_registered(tmp_path):
     from forge.commands import add_commands
     add_commands(b)
     cmds = {c.name: c for c in b.tree.get_commands()}
-    assert set(cmds) == {"status", "commits", "deploys", "deploy", "logs", "job", "ask", "review", "jobs", "continue", "task", "tasks", "help", "project", "usage", "backuptest", "errors", "preview"}
-    assert [p.name for p in cmds["job"].parameters] == ["task", "project"]
+    assert set(cmds) == {"status", "commits", "deploys", "deploy", "logs", "job", "ask", "review", "jobs", "continue", "task", "tasks", "help", "project", "usage", "backuptest", "errors", "preview", "budget", "quiet", "remember", "memory", "server", "snapshot", "snapshots", "slowqueries", "visitors", "lighthouse", "report"}
+    assert [p.name for p in cmds["job"].parameters] == ["task", "project", "screenshot", "after"]
 
 
 def test_docker_parse_and_logs():

@@ -33,10 +33,12 @@ class GitHub:
     async def get(self, path: str, **params) -> Any:
         return await self.request("GET", path, **params)
 
-    async def commits(self, repo: str, branch: str, n: int = 30, since: Optional[str] = None) -> List[dict]:
+    async def commits(self, repo: str, branch: str, n: int = 30, since: Optional[str] = None, until: Optional[str] = None) -> List[dict]:
         params = {"sha": branch, "per_page": n}
         if since:
             params["since"] = since
+        if until:
+            params["until"] = until
         return await self.get(f"/repos/{repo}/commits", **params) or []
 
     async def commit(self, repo: str, sha: str) -> dict:

@@ -79,3 +79,27 @@ python -m venv .venv && .venv/Scripts/pip install -r requirements.txt pytest
 | **Roles** | Hoisted *Owner* and *Bots* roles for a clean member list. |
 
 Server needs `RUNNER_SECRET` in `.env`, a DNS record for the preview host and a Caddy block `preview.juiced.team { reverse_proxy forge-preview-gate:8097 }`.
+
+## Forge 5
+
+| What | Where |
+|---|---|
+| **Snapshots** | Before every deploy of a project with `db`, the database is dumped to `data/predeploy` (12 kept). *Restore data* on the newest deploy, `/snapshots`, `/snapshot`. Restoring first saves the current data and runs in one transaction. |
+| **Expiry** | Every morning: SSL certificates, domains (RDAP), server disk and storage box with a growth forecast. |
+| **Server** | `/server`: pending OS updates and reboots (read from the host, read only). Weekly in #feed with the console commands. |
+| **Offsite backup** | Daily restic backup of the backup folders when `RESTIC_REPOSITORY` and `RESTIC_PASSWORD` (plus the provider keys) are in `.env`. |
+| **Restart loops** | A container that starts 3 times in 10 minutes pings you with its last log lines. |
+| **Budget** | `/budget`: monthly limit for the workers. 80 % warns, 100 % pauses routines and new jobs ask first. |
+| **Self-check** | After a preview is up, a throwaway Chromium screenshots the `shots` pages on live and preview (desktop and mobile), posts the comparison and sends problems (HTTP errors, new JavaScript errors) back to the worker once. |
+| **Phone** | DM Forge text, a voice message (needs `GROQ_API_KEY` or `OPENAI_API_KEY`) or screenshots: it asks which project and starts a job, a question or a task. |
+| **Memory** | `/remember`, `!remember`: notes every future worker on that project gets. `/memory` lists and removes them. |
+| **Chains** | `/job after:<n>` or `!next …`: starts when the pull request of job n is merged. |
+| **Thread commands** | `!merge` `!drop` `!stop` `!preview` `!links` `!next` `!remember` `!status` `!help` |
+| **Quick jobs** | ⚡ *Quick* in #control: templates for bugs, texts, pages, design, small features, speed. `/job screenshot:` attaches a file. |
+| **Lighthouse** | Google PageSpeed (mobile) 90 s after every deploy and weekly; a drop of 10 points warns. `/lighthouse` |
+| **Status page** | `status.kenzxo.dev` (served by `preview-gate`): uptime per day for 90 days, incidents. |
+| **Slow queries** | `/slowqueries` and weekly: top queries from `pg_stat_statements`, *Optimize with worker*. |
+| **Visitors** | `/visitors`: page views and visitors from the web server's access log (IP shortened, no cookies). |
+| **Monthly report** | On the 1st in #feed as an image, `/report` any time. |
+| **Quiet hours** | `/quiet`: 23–8 by default, only outages, stuck deploys and restart loops ping. |
+| **Watch-only projects** | Projects without `repo` (kenzxo.dev) get status, uptime, containers, errors and backups, but no workshop. |

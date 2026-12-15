@@ -506,3 +506,83 @@ def heatmap(weeks: Sequence[dict], title: str) -> bytes:
         c.rect((lx + i * (cell + gap), ly, lx + i * (cell + gap) + cell, ly + cell), col, 3)
     c.text((lx + 5 * (cell + gap) + 4, ly + cell / 2), "more", 11, FAINT, "lm")
     return c.png()
+
+
+# ---------------------------------------------------------------- live vs preview
+def compare(live_png: Optional[bytes], preview_png: Optional[bytes], title: str, sub: str) -> Tuple[bytes, float]:
+    """Live | Preview | changes (red) side by side. -> (png, share of changed pixels 0..1)."""
+    from PIL import ImageChops, ImageFilter
+    imgs = [Image.open(io.BytesIO(b)).convert("RGB") if b else None for b in (live_png, preview_png)]
+    w = max((i.width for i in imgs if i), default=390)
+    h = max((i.height for i in imgs if i), default=300)
+    h = min(h, 2400)
+    blank = Image.new("RGB", (w, h), CARD)
+    a, b = [(i or blank).crop((0, 0, w, h)) if i else blank for i in imgs]
+    diff = ImageChops.difference(a, b).convert("L").point(lambda v: 255 if v > 24 else 0)
+    changed = sum(diff.histogram()[255:]) / max(1, w * h)
+    mask = diff.filter(ImageFilter.MaxFilter(9))
+    overlay = Image.blend(b, Image.new("RGB", (w, h), (0, 0, 0)), 0.55)
+    overlay.paste(Image.new("RGB", (w, h), RED), (0, 0), mask)
+    scale = min(1.0, 520 / w)
+    tw, th = int(w * scale), int(h * scale)
+    pad, head = 16, 64
+    out = Image.new("RGB", (pad + 3 * (tw + pad), head + th + pad), BG)
+    d = ImageDraw.Draw(out)
+    f_title, f_sub, f_lbl = font(11, "bold"), font(8), font(8, "bold")
+    d.text((pad, 14), title, font=f_title, fill=TEXT)
+    d.text((pad, 38), sub, font=f_sub, fill=MUTED)
+    for n, (label, img, colr) in enumerate((("LIVE", a, MUTED), ("PREVIEW", b, ORANGE), (f"CHANGED {changed * 100:.1f} %", overlay, RED))):
+        x = pad + n * (tw + pad)
+        out.paste(img.resize((tw, th), Image.LANCZOS), (x, head))
+        d.text((x + tw, 40), label, font=f_lbl, fill=colr, anchor="ra")
+    buf = io.BytesIO()
+    out.save(buf, "PNG", optimize=True)
+    return buf.getvalue(), changed
+
+
+# ---------------------------------------------------------------- monthly report card
+def monthly(data: dict) -> bytes:
+    """data: month, projects [{name, emoji?, commits, deploys, uptime, incidents, errors, color?}], jobs, merged, cost,
+    tasks, days [commits per day]."""
+    W, H = 1200, 675
+    c = Canvas(W, H)
+    c.text((48, 44), "FORGE · MONTHLY REPORT", 13, ORANGE, weight="bold")
+    c.text((48, 66), data["month"], 40, TEXT, weight="bold")
+    tiles = [("Commits", str(sum(p["commits"] for p in data["projects"]))), ("Deploys", str(sum(p["deploys"] for p in data["projects"]))),
+             ("Jobs", f"{data['jobs']} · {data['merged']} merged"), ("Tasks done", str(data["tasks"])),
+             ("Claude", f"≈ ${data['cost']:.0f}")]
+    tw = (W - 96 - 4 * 16) / 5
+    for n, (label, value) in enumerate(tiles):
+        x = 48 + n * (tw + 16)
+        c.rect((x, 140, x + tw, 228), CARD, 14)
+        c.text((x + 18, 158), label.upper(), 11, MUTED, weight="bold")
+        c.text((x + 18, 182), value, 26 if len(value) < 9 else 20, TEXT, weight="bold")
+    # commits per day
+    days = data.get("days") or []
+    c.rect((48, 248, W - 48, 420), CARD, 14)
+    c.text((66, 266), "COMMITS PER DAY", 11, MUTED, weight="bold")
+    if days:
+        top = max(max(days), 1)
+        bw = (W - 96 - 36 - (len(days) - 1) * 4) / len(days)
+        for n, v in enumerate(days):
+            x = 66 + n * (bw + 4)
+            bh = 0 if not v else max(4, 108 * v / top)
+            c.rect((x, 400 - 108, x + bw, 400), CARD2, 3)
+            if bh:
+                c.rect((x, 400 - bh, x + bw, 400), ORANGE, 3)
+    # projects
+    ps = data["projects"][:4]
+    pw = (W - 96 - (len(ps) - 1) * 16) / max(1, len(ps))
+    for n, p in enumerate(ps):
+        x = 48 + n * (pw + 16)
+        c.rect((x, 440, x + pw, 627), CARD, 14)
+        c.text((x + 20, 458), p["name"], 18, TEXT, weight="bold")
+        up = p.get("uptime")
+        colr = GREEN if up is None or up >= 99.9 else (YELLOW if up >= 99 else RED)
+        c.text((x + 20, 492), "—" if up is None else f"{up:.2f} %", 30, colr if up is not None else MUTED, weight="bold")
+        c.text((x + 20, 534), "uptime" if up is not None else "no health check", 11, MUTED)
+        rows = [f"{p['commits']} commits · {p['deploys']} deploys", f"{p['incidents']} incident{'' if p['incidents'] == 1 else 's'} · {p['errors']} new error{'' if p['errors'] == 1 else 's'}"]
+        for k, row in enumerate(rows):
+            c.text((x + 20, 562 + k * 22), row, 13, MUTED)
+    c.text((W - 48, H - 22), datetime.now(TZ).strftime("made %d.%m.%Y"), 11, FAINT, "rs")
+    return c.png()

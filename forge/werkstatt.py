@@ -38,7 +38,7 @@ KIND_RULES = {
     "review": "Review the changes of this pull request (git diff origin/{base}...HEAD) for bugs, security problems and unclear code. "
               "Do not change anything. List findings by severity, each with file:line and one sentence on why it is a problem.",
 }
-STATUS_ICON = {"queued": "⏳", "running": "🔄", "done": "🟣", "answered": "✅", "merged": "✅", "dropped": "🗑️",
+STATUS_ICON = {"waiting": "⏸️", "queued": "⏳", "running": "🔄", "done": "🟣", "answered": "✅", "merged": "✅", "dropped": "🗑️",
                "failed": "❌", "stopped": "⏹️"}
 
 
@@ -98,6 +98,13 @@ class Run:
         elif t == "result":
             self.result = ev
             self.session = ev.get("session_id") or self.session
+
+
+def files_note(files: Optional[List[str]]) -> str:
+    if not files:
+        return ""
+    return ("\n\nAttached files from the owner (look at them with the Read tool, images included):\n"
+            + "\n".join(f"- {f}" for f in files))
 
 
 def git_env(token: str) -> Dict[str, str]:
@@ -198,7 +205,8 @@ class Werkstatt:
                 log.warning("update after job change: %s", e)
 
     # ------------------------------------------------------------ taking jobs
-    async def submit(self, kind: str, project: dict, prompt: str, user, pr: Optional[int] = None, task: Optional[int] = None) -> dict:
+    async def submit(self, kind: str, project: dict, prompt: str, user, pr: Optional[int] = None, task: Optional[int] = None,
+                     after: Optional[str] = None, files: Optional[List[str]] = None) -> dict:
         jid = str(int(self.bot.state.get("job_seq", 0)) + 1)
         self.bot.state.set("job_seq", int(jid))
         emoji, label = KINDS[kind]
@@ -212,20 +220,41 @@ class Werkstatt:
         thread = await starter.create_thread(name=title[:95], auto_archive_duration=10080)
         job = {"id": jid, "kind": kind, "project": project["key"], "prompt": prompt, "thread": thread.id, "starter": starter.id,
                "status": "queued", "by": user.id, "created": time.time(), "runs": 0, "cost": 0.0, "pr": None, "review_of": pr,
-               "next": prompt, "task": task}
+               "next": prompt + files_note(files), "task": task}
+        if after and after in self.jobs and self.jobs[after]["status"] not in ("merged", "dropped", "failed", "stopped", "answered"):
+            job.update(status="waiting", after=after)
         self.jobs[jid] = job
         self.bot.state.save()
         try:
             await thread.add_user(user)
         except discord.HTTPException:
             pass
-        await self.post_waiting(job, thread)
-        self.queue.put_nowait(jid)
+        if job["status"] == "waiting":
+            prev = self.jobs[after]
+            msg = await thread.send(embed=discord.Embed(color=ui.GREY, title=f"⏸️ Waits for job #{after}",
+                                                        description=f"Starts as soon as the pull request of <#{prev['thread']}> is merged, "
+                                                                    "on top of it. If that job is discarded, this one is stopped."))
+            job["live"] = msg.id
+        else:
+            await self.post_waiting(job, thread)
+            self.queue.put_nowait(jid)
         await self.changed()
         return job
 
-    async def follow(self, job: dict, text: str, thread):
-        if job["status"] in ("queued", "running"):
+    async def release(self, job: dict):
+        """A waiting job may start now (the job it waited for was merged)."""
+        if job["status"] != "waiting":
+            return
+        job["status"] = "queued"
+        thread = await self.thread(job)
+        if thread:
+            await self.post_waiting(job, thread)
+        self.queue.put_nowait(job["id"])
+        await self.changed()
+
+    async def follow(self, job: dict, text: str, thread, files: Optional[List[str]] = None):
+        text += files_note(files)
+        if job["status"] in ("queued", "running", "waiting"):
             job.setdefault("later", []).append(text)
             await thread.send("📥 Noted. I'll pick this up as soon as the current run is finished.")
             return
@@ -245,7 +274,7 @@ class Werkstatt:
         job["live"] = msg.id
 
     async def stop(self, job: dict) -> bool:
-        if job["status"] == "queued":
+        if job["status"] in ("queued", "waiting"):
             job["status"] = "stopped"
             await self.changed()
             return True
@@ -366,7 +395,7 @@ class Werkstatt:
         kw = {"content": content, "embed": embed}
         if view is not None:
             kw["view"] = view
-        if ping:
+        if ping and not getattr(self.bot, "quiet_now", lambda: False)():
             kw["content"] = f"<@{job['by']}> " + (content or "")
             kw["allowed_mentions"] = discord.AllowedMentions(users=True)
         return await t.send(**kw)
@@ -400,7 +429,8 @@ class Werkstatt:
         return wt
 
     def command(self, job: dict, project: dict) -> List[str]:
-        rules = "\n\n".join(x for x in (BASE_RULES, project.get("rules", ""),
+        memory = getattr(self.bot, "memory_prompt", lambda key: "")(project["key"])
+        rules = "\n\n".join(x for x in (BASE_RULES, project.get("rules", ""), memory,
                                         KIND_RULES[job["kind"]].format(base=project.get("branch", "main"))) if x)
         cmd = [*self.claude_cmd, "-p", job["next"], "--output-format", "stream-json", "--verbose",
                "--permission-mode", "bypassPermissions", "--append-system-prompt", rules]

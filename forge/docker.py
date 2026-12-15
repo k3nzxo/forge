@@ -89,3 +89,13 @@ async def logs(session: aiohttp.ClientSession, base: str, name: str, tail: int =
             return demux(await r.read())
     except Exception:
         return None
+
+
+async def inspect(session: aiohttp.ClientSession, base: str, name: str) -> Optional[dict]:
+    if not base or not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$", name):
+        return None
+    try:
+        async with session.get(f"{base.rstrip('/')}/containers/{name}/json", timeout=aiohttp.ClientTimeout(total=10)) as r:
+            return await r.json() if r.status == 200 else None
+    except Exception:
+        return None

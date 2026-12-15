@@ -31,6 +31,9 @@ def scan(text: str) -> List[Tuple[str, str, str]]:
     i, had_tb = 0, False
     while i < len(lines):
         line = lines[i]
+        if '"http.log.access' in line:          # Caddy access log (JSON): counted as visits, errors come from the api
+            i += 1
+            continue
         if "Traceback (most recent call last):" in line:
             start = i
             j = i + 1

@@ -11,7 +11,10 @@ import time
 import aiohttp
 from aiohttp import web
 
+from . import statuspage
+
 STATE = os.environ.get("PREVIEW_STATE", "/data/preview.json")
+STATUS = os.environ.get("STATUS_STATE", os.path.join(os.path.dirname(STATE), "status.json"))
 COOKIE = "forge_preview"
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade",
        "host", "content-length"}
@@ -33,7 +36,21 @@ def page(title: str, text: str, status: int = 200) -> web.Response:
     return web.Response(text=html, content_type="text/html", status=status)
 
 
+def status_page(req: web.Request) -> web.Response:
+    """status.<domain>: the public status page. Nothing else is served on that host."""
+    if req.path not in ("/", "/index.html"):
+        return page("Not found", "", 404)
+    try:
+        with open(STATUS, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = {}
+    return web.Response(text=statuspage.render(data), content_type="text/html", headers={"Cache-Control": "public, max-age=30"})
+
+
 async def handle(req: web.Request) -> web.StreamResponse:
+    if req.host.split(":")[0].startswith("status."):
+        return status_page(req)
     if req.path == "/robots.txt":
         return web.Response(text="User-agent: *\nDisallow: /\n")
     st = current()
@@ -43,7 +60,7 @@ async def handle(req: web.Request) -> web.StreamResponse:
         nxt = req.query.get("next", "/")
         resp = web.HTTPFound(nxt if nxt.startswith("/") and not nxt.startswith("//") else "/")
         resp.set_cookie(COOKIE, st["token"], httponly=True, secure=True, samesite="Lax", max_age=12 * 3600)
-        return resp
+        raise resp
     if not st or not hmac.compare_digest(req.cookies.get(COOKIE, ""), st["token"]):
         return page("Not found", "", 404)            # the same for everyone: nothing tells whether a preview is running
     url = st["upstream"].rstrip("/") + req.rel_url.path_qs

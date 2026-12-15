@@ -27,7 +27,25 @@
       "/de/",
       "/api/health"
     ],
-    "rollback_msg": "Zurückgesetzt auf {sha} (Rollback über Forge)"
+    "rollback_msg": "Zurückgesetzt auf {sha} (Rollback über Forge)",
+    "db": {
+      "container": "juiced-db-1",
+      "user": "juiced",
+      "name": "juiced"
+    },
+    "schema_paths": [
+      "api/app/models.py",
+      "api/app/main.py",
+      "api/app/db.py"
+    ],
+    "access_log": [
+      "web"
+    ],
+    "shots": [
+      "/en/",
+      "/de/",
+      "/en/team/"
+    ]
   },
   {
     "key": "forge",
@@ -46,5 +64,21 @@
     "emoji": "⚒️",
     "cat_emoji": "🔥",
     "pages": []
+  },
+  {
+    "key": "kenzxo",
+    "name": "kenzxo.dev",
+    "title": "kenzxo.dev",
+    "emoji": "🌐",
+    "site": "https://kenzxo.dev",
+    "health": "https://kenzxo.dev/api/health",
+    "compose": "archiv",
+    "backups": "/backups/kenzxo",
+    "backups_host": "~/archiv/backups",
+    "pages": [
+      "/",
+      "/api/health"
+    ],
+    "note": "Watched only: the server folder is not a git checkout, so no workshop and no deploys from Forge."
   }
 ]

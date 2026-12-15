@@ -1,6 +1,5 @@
 """Forge operations on top of the basics in bot.py: roles, error watcher, smoke checks, rollback, previews, routines,
 morning brief, backup test and projects added from Discord. Mixed into the Forge client."""
-import asyncio
 import json
 import logging
 import os
@@ -129,7 +128,7 @@ class Ops:
         return True, text
 
     # ------------------------------------------------------------ rollback
-    def deploy_view(self, p: dict, sha: str, compare: Optional[str]) -> discord.ui.View:
+    def deploy_view(self, p: dict, sha: str, compare: Optional[str], dump: Optional[str] = None) -> discord.ui.View:
         v = discord.ui.View(timeout=None)
         if p.get("site"):
             v.add_item(discord.ui.Button(label="Open site", url=p["site"]))
@@ -138,6 +137,9 @@ class Ops:
         if p.get("deploy") and self.deployer and not p.get("self"):
             v.add_item(discord.ui.Button(label="Roll back", emoji="↩️", style=discord.ButtonStyle.secondary,
                                          custom_id=f"forge:rollback:{p['key']}:{sha}"))
+        if dump and len(f"forge:restoredb:{p['key']}:{dump}") <= 100:
+            v.add_item(discord.ui.Button(label="Restore data", emoji="🗄️", style=discord.ButtonStyle.secondary,
+                                         custom_id=f"forge:restoredb:{p['key']}:{dump}"))
         return v
 
     def previous_version(self, p: dict, sha: str) -> Optional[str]:
@@ -189,6 +191,8 @@ class Ops:
             text = await docker.logs(self.session, self.docker_api, c["name"], 2000, since=since)
             if not text:
                 continue
+            if c["service"] in (p.get("access_log") or []):
+                self.count_visits(p, text)
             for sig, title, block in logscan.scan(text):
                 await self.record_error(p, f"{c['project']}/{c['service']}", sig, title, block)
 
@@ -296,6 +300,8 @@ class Ops:
         await self.dm_preview_links()
         await self.werkstatt.say(job, content="👀 Preview is ready, the links are in your DMs.", ping=True)
         self.schedule_panels()
+        if p.get("site"):
+            await self.preview_shots(job, p)          # screenshots live vs preview, self-check
 
     def links_view(self) -> Optional[discord.ui.View]:
         pv = self.preview
@@ -375,6 +381,8 @@ class Ops:
 
     async def check_routines(self):
         now = time.time()
+        if self.over_budget():
+            return
         for r in list(self.routines.values()):
             if r.get("paused") or r.get("next", now + 1) > now:
                 continue
@@ -394,10 +402,15 @@ class Ops:
             deps = [d for d in st.get("deploys") or [] if d["at"] >= since]
             incs = [i for i in st.get("incidents") or [] if i["since"] >= since]
             errs = [x for x in self.errors.values() if x["project"] == p["key"] and x["last"] >= since]
-            lines = [f"📝 {act.get('today', 0)} commits today · {act.get('week', 0)} this week · 🚀 {ui.plural(len(deps), 'deploy')}"]
+            lines = [f"📝 {act.get('today', 0)} commits today · {act.get('week', 0)} this week · 🚀 {ui.plural(len(deps), 'deploy')}"] if p.get("repo") else []
             if p.get("health"):
                 up = self.history.uptime(p["key"], since)
-                lines.append(f"📶 {up:.2f} % up" if up is not None else "📶 measuring" + (f" · {ui.plural(len(incs), 'incident')}" if incs else ""))
+                lines.append((f"📶 {up:.2f} % up" if up is not None else "📶 measuring") + (f" · {ui.plural(len(incs), 'incident')}" if incs else ""))
+            if (v := self.yesterday_visits(p)):
+                lines.append(f"👀 yesterday {v['views']} page views · ~{v['uniq']} visitors")
+            off = st.get("offsite") or {}
+            if off.get("configured"):
+                lines.append(f"☁️ offsite copy {'✅' if off.get('ok') else '❌'} {ui.ts(off['at'])}")
             if errs:
                 lines.append(f"🐞 {ui.plural(len(errs), 'error')} seen ({sum(x['count'] for x in errs)}×)")
             prs = sum(v == "open" for v in (st.get("prs") or {}).values())
@@ -415,7 +428,17 @@ class Ops:
         upcoming = sorted((r for r in self.routines.values() if not r.get("paused")), key=lambda r: r["next"])[:3]
         ws += [f"⏰ {r['name']} {ui.ts(r['next'])}" for r in upcoming]
         e.add_field(name="🔧 Workshop", value="\n".join(ws)[:1024], inline=False)
-        e.add_field(name="💸 Claude usage", value=self.usage_text(), inline=False)
+        e.add_field(name="💸 Claude usage", value=self.budget_text(), inline=False)
+        srv = []
+        host = self.state.data.get("host") or {}
+        if host.get("updates") or host.get("reboot"):
+            srv.append(f"🖥️ {host.get('updates', 0)} OS updates" + (f" ({host['security']} security)" if host.get("security") else "")
+                       + (" · **reboot needed**" if host.get("reboot") else "") + " · `/server`")
+        srv += [f"⏳ {text}" for _, text, _ in self.expiry_problems()]
+        if srv:
+            e.add_field(name="🛟 Needs attention", value="\n".join(srv)[:1024], inline=False)
+        if self.quiet.get("on"):
+            e.set_footer(text=f"Quiet hours {self.quiet['from']:02d}:00–{self.quiet['to']:02d}:00: only outages ping you")
         return e
 
     def usage(self, since: float) -> Tuple[int, float]:

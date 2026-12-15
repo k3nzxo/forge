@@ -2,7 +2,6 @@
 import asyncio
 import json
 import os
-import subprocess
 import sys
 import time
 from datetime import datetime
@@ -12,10 +11,9 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from forge import deployer, gate, logscan, projects, routines
-from forge import werkstatt as ws
 
 sys.path.insert(0, os.path.dirname(__file__))
-from test_bot import filled, make, P  # noqa: E402
+from test_bot import filled, make  # noqa: E402
 from test_werkstatt import PROJ, setup, git  # noqa: E402
 
 TB = """2026-12-15T10:00:00.000Z INFO:     1.2.3.4:0 - "GET /api/x HTTP/1.1" 200 OK

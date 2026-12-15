@@ -14,7 +14,7 @@ from . import ui
 Btn = discord.ButtonStyle
 STATE_ICON = {"ok": "🟢", "warn": "🟡", "down": "🔴", "busy": "🔨"}
 ACCENT = {"ok": ui.GREEN, "warn": ui.YELLOW, "down": ui.RED, "busy": ui.BLUE}
-JOB_STATUS = {"queued": "⏳ queued", "running": "🔄 working", "done": "🟣 PR ready", "answered": "✅ answered",
+JOB_STATUS = {"waiting": "⏸️ waiting", "queued": "⏳ queued", "running": "🔄 working", "done": "🟣 PR ready", "answered": "✅ answered",
               "merged": "✅ merged", "dropped": "🗑️ discarded", "failed": "❌ failed", "stopped": "⏹️ stopped"}
 
 
@@ -75,7 +75,8 @@ INFO = {
     ("hq", "deploys"): ("🚀", "Deploys", "Every deploy live: **🔨 Deploying …** turns into **🚀 is live** with the time it took and "
                         "what changed. Deploy yourself in ⚡ control or with `/deploy`."),
     ("hq", "alerts"): ("🚨", "Alerts", "Forge pings you here when a site is down (the message counts up live and turns green when it "
-                       "is back), a container stops, a backup is missing or a disk is almost full."),
+                       "is back), a container stops or keeps restarting, errors show up in the logs, a backup is missing, a disk "
+                       "fills up, or a certificate or domain is about to expire. During quiet hours only outages ping you."),
     ("commits",): ("📝", "Commits", "Every push to the main branch, with `+/−` lines per commit and a link to the changes."),
     ("github",): ("🔀", "Pull requests", "Pull requests and issues: opened, merged, closed. Pull requests of the Claude workers show up here too."),
     ("workshop", "jobs"): ("🔧", "Jobs", "Every job of a Claude worker gets its own thread here: live plan and steps, then the result "
@@ -84,11 +85,17 @@ INFO = {
     ("system", "audit"): ("🧾", "Audit log", "Everything Forge did on your behalf: deploys and restarts with their full output, "
                           "merges, discards and started jobs."),
 }
-COMMANDS = [("/project new", "add a project"), ("/errors", "errors found in the logs"), ("/preview", "preview links or stop it"),
-            ("/backuptest", "check that the newest backup restores"), ("/usage", "what the workers used"),("/status", "project status"), ("/commits", "latest commits"), ("/deploys", "recent deploys"), ("/deploy", "deploy now"),
-            ("/logs", "container logs and restart"), ("/job", "let a worker build something"), ("/ask", "question about the code"),
-            ("/review", "review a pull request"), ("/jobs", "all jobs"), ("/continue", "more instructions in a job thread"),
-            ("/task", "add a task to the board"), ("/tasks", "list all tasks"), ("/help", "everything at a glance")]
+COMMANDS = [("/status", "project status"), ("/commits", "latest commits"), ("/deploys", "recent deploys"), ("/deploy", "deploy now"),
+            ("/logs", "container logs and restart"), ("/job", "let a worker build something (screenshot, after)"),
+            ("/ask", "question about the code"), ("/review", "review a pull request"), ("/jobs", "all jobs"),
+            ("/continue", "more instructions in a job thread"), ("/task", "add a task to the board"), ("/tasks", "list all tasks"),
+            ("/remember", "note for every future worker"), ("/memory", "list or remove notes"), ("/budget", "monthly Claude limit"),
+            ("/preview", "preview links or stop it"), ("/errors", "errors found in the logs"), ("/snapshot", "save the database now"),
+            ("/snapshots", "list and restore database snapshots"), ("/backuptest", "check that the newest backup restores"),
+            ("/server", "OS updates, certificates, domains, storage"), ("/lighthouse", "PageSpeed scores"),
+            ("/visitors", "page views without cookies"), ("/slowqueries", "slowest database queries"), ("/report", "monthly report image"),
+            ("/quiet", "quiet hours at night"), ("/usage", "what the workers used"), ("/project new", "add a project"),
+            ("/help", "everything at a glance")]
 
 
 def info(bot, ck: str, key: str, p: Optional[dict]) -> dui.LayoutView:
@@ -146,6 +153,7 @@ def info_body(bot, ck: str, key: str, p: Optional[dict]) -> str:
                 up = bot.history.uptime(q["key"], now - 7 * 86400)
                 out.append(f"{q.get('emoji', '◆')} **{bot.title(q)}** · " + (f"{up:.2f} % up (7d)" if up is not None else "measuring")
                            + (f" · last incident {ui.ts(incs[0]['since'])}, {ui.dur(incs[0]['took'])}" if incs else " · no incident yet"))
+        out += bot.expiry_lines()
         errs = sorted((e for e in bot.errors.values() if not e.get("muted")), key=lambda e: e["last"], reverse=True)
         if errs:
             out.append(f"**Errors in the logs** · {len(errs)} · " + " · ".join(f"{ui.first_line(e['title'], 40)} ({e['count']}×)" for e in errs[:3]))
@@ -184,12 +192,12 @@ def control(bot) -> dui.LayoutView:
                                "-# Only the server owner can use these buttons. Everything you do here is logged in #audit."))
     for p in bot.projects:
         c.add_item(dui.Separator(spacing=discord.SeparatorSpacing.large))
-        acc = link("Open site" if p.get("site") else "GitHub", p.get("site") or f"https://github.com/{p['repo']}", "↗️")
+        acc = link("Open site" if p.get("site") else "GitHub", p.get("site") or f"https://github.com/{p.get('repo')}", "↗️")
         c.add_item(dui.Section(dui.TextDisplay(f"### {p.get('emoji', '◆')} {bot.title(p)}\n{bot.project_line(p)}"), accessory=acc))
-        k = p["key"]
-        c.add_item(row(button("Job", f"forge:new:job:{k}", "🛠️", Btn.primary),
-                       button("Ask", f"forge:new:ask:{k}", "💬"),
-                       button("Review PR", f"forge:new:review:{k}", "🔍"),
+        k, code = p["key"], bool(p.get("repo"))
+        c.add_item(row(button("Job", f"forge:new:job:{k}", "🛠️", Btn.primary, disabled=not code),
+                       button("Ask", f"forge:new:ask:{k}", "💬", disabled=not code),
+                       button("Quick", f"forge:quick:{k}", "⚡", disabled=not code),
                        button("Deploy", f"forge:deploy:{k}", "🚀", Btn.success, disabled=not (p.get("deploy") and bot.deployer)),
                        button("Containers", f"forge:svc:{k}", "📦", disabled=not p.get("compose"))))
     c.add_item(dui.Separator(spacing=discord.SeparatorSpacing.large))
@@ -209,11 +217,11 @@ def board(bot) -> dui.LayoutView:
     c = dui.Container(accent_colour=discord.Colour(ui.PURPLE))
     tasks = bot.tasks
     open_n = sum(t["status"] != "done" for t in tasks.values())
-    n = max(1, len(bot.projects))
+    n = max(1, len(bot.code_projects))
     cap = max(1, (40 - 6 - 5 * n) // (3 * n))          # Discord allows 40 components per message
     c.add_item(dui.TextDisplay("# 📋 Task board\nCollect what needs doing. **Open** a task to hand it to a Claude worker, "
                                f"edit it, mark it done or delete it.\n-# {ui.plural(open_n, 'open task')}"))
-    for p in bot.projects:
+    for p in bot.code_projects:
         mine = sorted((t for t in tasks.values() if t["project"] == p["key"] and t["status"] != "done"),
                       key=lambda t: (t["status"] != "doing", int(t["id"])))
         c.add_item(dui.Separator(spacing=discord.SeparatorSpacing.large))
@@ -272,9 +280,9 @@ def routines_panel(bot) -> dui.LayoutView:
     c.add_item(dui.TextDisplay("# ⏰ Routines\nJobs that run on their own on a schedule. Each run opens a normal job thread in 🔧 jobs, "
                                "so you get a pull request or an answer like always.\n"
                                "-# Schedules: `daily 06:00` · `mon 09:00` · `monthly 1 09:00` (Berlin time)"))
-    n = max(1, len(bot.projects))
+    n = max(1, len(bot.code_projects))
     cap = max(1, (40 - 4 - 6 * n) // (3 * n))
-    for p in bot.projects:
+    for p in bot.code_projects:
         mine = sorted((r for r in rs.values() if r["project"] == p["key"]), key=lambda r: r["next"])
         c.add_item(dui.Separator(spacing=discord.SeparatorSpacing.large))
         c.add_item(dui.TextDisplay(f"### {p.get('emoji', '◆')} {bot.title(p)}" + ("" if mine else "\n-# No routines yet.")))
