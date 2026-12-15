@@ -44,8 +44,7 @@ def projects() -> dict:
     try:
         with open(BUNDLED, encoding="utf-8") as f:
             for p in json.load(f):
-                if p.get("deploy"):
-                    out[p["key"]] = dict(p, trusted=True)
+                out[p["key"]] = dict(p, trusted=True)          # also watch-only projects (backups, offsite)
     except (OSError, ValueError):
         pass
     try:
@@ -108,6 +107,8 @@ async def locked(req, fn):
 
 
 async def deploy(req: web.Request, p: dict):
+    if not p.get("deploy"):
+        return web.Response(status=404, text="no deploy configured for this project")
     return await locked(req, lambda: stream(req, p["deploy"]["cmd"], shell=True, cwd=folder(p)))
 
 
@@ -119,6 +120,8 @@ async def services(cwd: str) -> list:
 
 
 async def restart(req: web.Request, p: dict):
+    if not p.get("deploy"):
+        return web.Response(status=404, text="no deploy configured for this project")
     svc = req.match_info["service"]
     if not SERVICE.match(svc) or svc not in await services(folder(p)):
         return web.Response(status=404, text="unknown service")
@@ -126,6 +129,8 @@ async def restart(req: web.Request, p: dict):
 
 
 async def head(req: web.Request, p: dict):
+    if not p.get("deploy"):
+        return web.json_response({"sha": None})
     proc = await asyncio.create_subprocess_exec("git", "-C", folder(p), "rev-parse", "HEAD", stdout=asyncio.subprocess.PIPE,
                                                 stderr=asyncio.subprocess.DEVNULL)
     out, _ = await proc.communicate()

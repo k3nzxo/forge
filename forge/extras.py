@@ -468,7 +468,10 @@ class Extras:
     def space_paths(self) -> List[Tuple[str, str]]:
         out, seen = [], set()
         if self.disk():
-            out.append(("server disk", next(p["git_dir"] for p in self.projects if p.get("git_dir"))))
+            path = next(p["git_dir"] for p in self.projects if p.get("git_dir"))
+            st = os.statvfs(path)
+            seen.add((st.f_blocks, st.f_frsize))
+            out.append(("server disk", path))
         for p in self.projects:
             if p.get("backups") and os.path.isdir(p["backups"]):
                 st = os.statvfs(p["backups"])
@@ -486,8 +489,11 @@ class Extras:
         domains = {}
         for d in sorted({registrable(h) for h in hosts}):
             try:
-                async with self.session.get(f"https://rdap.org/domain/{d}", timeout=aiohttp.ClientTimeout(total=20),
-                                            headers={"Accept": "application/rdap+json"}) as r:
+                base = await self.rdap_base(d.rsplit(".", 1)[-1])
+                if not base:
+                    raise RuntimeError("no RDAP server for this TLD")
+                async with self.session.get(f"{base.rstrip('/')}/domain/{d}", timeout=aiohttp.ClientTimeout(total=20),
+                                            headers={"Accept": "application/rdap+json", "User-Agent": "forge-monitor/1.0"}) as r:
                     data = await r.json(content_type=None) if r.status == 200 else {}
                 ev = next((e["eventDate"] for e in data.get("events", []) if e.get("eventAction") == "expiration"), None)
                 domains[d] = datetime.fromisoformat(ev.replace("Z", "+00:00")).timestamp() if ev else None
@@ -517,6 +523,20 @@ class Extras:
                 await self.alert(discord.Embed(title=f"⏳ {text}", color=ui.RED if critical else ui.YELLOW,
                                                description="Forge checks this every morning."), ping=True, critical=critical)
         self.state.save()
+
+    async def rdap_base(self, tld: str) -> Optional[str]:
+        """The registry's own RDAP server from the IANA list (cached for a week)."""
+        cache = self.__dict__.setdefault("_rdap", {})
+        if not cache or time.time() - cache.get("at", 0) > 7 * 86400:
+            async with self.session.get("https://data.iana.org/rdap/dns.json", timeout=aiohttp.ClientTimeout(total=20),
+                                        headers={"User-Agent": "forge-monitor/1.0"}) as r:
+                data = await r.json(content_type=None)
+            cache.clear()
+            cache["at"] = time.time()
+            for tlds, urls in data.get("services", []):
+                for t in tlds:
+                    cache[t] = urls[0]
+        return cache.get(tld)
 
     def expiry_problems(self) -> List[Tuple[str, str, bool]]:
         ex, now, out = self.state.data.get("expiry") or {}, time.time(), []
@@ -602,7 +622,7 @@ class Extras:
     async def offsite_backup(self, p: dict, by=None) -> Optional[dict]:
         code, out = await self.deployer_call("POST", f"offsite/{p['key']}", timeout=3600)
         st = self.state.project(p["key"])
-        if code is None and any("not configured" in line for line in out):
+        if code is None and any("not configured" in line or "deployer: 404" in line for line in out):
             st["offsite"] = {"configured": False, "at": time.time()}
             return None
         ok = code == 0 and "OFFSITE_OK" in out
