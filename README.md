@@ -62,3 +62,20 @@ DEPLOY_SECRET=...             # long and random
 python -m venv .venv && .venv/Scripts/pip install -r requirements.txt pytest
 .venv/Scripts/python -m pytest -q
 ```
+
+## Operations (Forge 4)
+
+| What | Where |
+|---|---|
+| **Worker container** | Claude runs in `worker` (`forge.runner`): only the Claude access and `/work`. No Discord, GitHub or deploy keys, no Docker. |
+| **Previews** | Every job with a pull request on a project with `preview` gets its own stack (`previews/<key>.yml`) with a database restored from the newest backup. `preview-gate` lets only the owner in (secret link, 12 h). |
+| **Rollback** | *Roll back* on the newest deploy in #deploys: commits the previous files as a new commit and deploys it. |
+| **Smoke check** | After every deploy the `pages` of the project are fetched; failures go to #alerts. |
+| **Error watcher** | Container logs are scanned every minute for tracebacks, ERROR lines and 5xx. Each error is one alert with *Fix with worker* and *Mute*. `/errors` |
+| **Routines** | ⏰ routines: jobs on a schedule (`daily 06:00`, `mon 09:00`, `monthly 1 09:00`). Templates: dependency updates, security review, code health. |
+| **Morning brief** | 08:00 in #feed: status, commits, deploys, uptime, errors, open PRs, routines, usage. |
+| **Backup test** | Sundays 05:00 (and `/backuptest`): restores the newest dump into a throwaway Postgres without network. |
+| **Projects** | `/project new` or ➕ in #control: channels, status, commits, workshop; creates the repo if missing. Deploy runs `git pull --ff-only && docker compose up -d --build` in `~/<folder>`. |
+| **Roles** | Hoisted *Owner* and *Bots* roles for a clean member list. |
+
+Server needs `RUNNER_SECRET` in `.env`, a DNS record for the preview host and a Caddy block `preview.juiced.team { reverse_proxy forge-preview-gate:8097 }`.

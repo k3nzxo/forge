@@ -18,11 +18,15 @@ from discord import app_commands
 from discord.ext import tasks as loops
 
 from . import charts, checks, docker, events, gitref, panels, ui
+from . import projects as projmod
+from . import routines as routines_mod
+from .ops import Ops
 from .commands import add_commands
 from .github import GitHub
 from .history import History
 from .metrics import Host
 from .state import State
+from .ops import PREVIEW_HOURS
 from .werkstatt import KINDS, Werkstatt
 
 log = logging.getLogger("forge")
@@ -39,7 +43,8 @@ PROJECT_CHANNELS = [("commits", "📝・commits", ["commits"], "Every push to th
                     ("github", "🔀・pull-requests", ["github"], "Pull requests and issues", True),
                     ("status", "📈・status", ["server"], "Project status, kept up to date", True)]
 WORKSHOP = [("jobs", "🔧・jobs", ["auftraege", "🛠・jobs"], "Claude workers: one thread per job. Start one in #control or with /job", True),
-            ("board", "📋・board", [], "Task board: collect work and hand it to a worker with one click", True)]
+            ("board", "📋・board", [], "Task board: collect work and hand it to a worker with one click", True),
+            ("routines", "⏰・routines", [], "Jobs that run on a schedule: dependency updates, security reviews, your own", True)]
 SYSTEM = [("commands", "💬・commands", ["befehle", "⌨・commands"], "Slash commands · /help shows everything", False),
           ("audit", "🧾・audit", [], "Everything Forge did on your behalf, with full output", True)]
 DEPLOY_TIMEOUT = 900     # a deploy taking longer than this counts as stuck (s)
@@ -71,7 +76,7 @@ def site_name(p: dict) -> str:
     return (p.get("site") or p.get("health") or p.get("title") or p["name"]).replace("https://", "").rstrip("/")
 
 
-class Forge(discord.Client):
+class Forge(Ops, discord.Client):
     def __init__(self, projects: List[dict], state: State, history: History, gh_token: str, guild_name: str,
                  guild_id: Optional[int], message_content: bool = True):
         intents = discord.Intents.none()
@@ -134,6 +139,8 @@ class Forge(discord.Client):
     async def setup_hook(self):
         self.session = aiohttp.ClientSession()
         self.gh = GitHub(self.session, self.gh_token)
+        self.werkstatt.session = self.session
+        self.werkstatt.on_delivered = self.job_delivered
         add_commands(self)
 
     async def close(self):
@@ -159,13 +166,15 @@ class Forge(discord.Client):
         self.started = True
         await self.ensure_layout(guild)
         await self.ensure_icon(guild)
+        await self.ensure_roles(guild)
+        await self.werkstatt.check_runner()
         self.tree.copy_global_to(guild=guild)      # commands only on this server, never global
         await self.tree.sync(guild=guild)
         log.info("ready on %s (%s)", guild.name, guild.id)
         self.werkstatt.start()
         await self.update_panels()
         await self.update_infos()
-        for loop in (self.github_loop, self.deploy_loop, self.monitor_loop, self.details_loop, self.weekly_loop):
+        for loop in (self.github_loop, self.deploy_loop, self.monitor_loop, self.details_loop, self.weekly_loop, self.minute_loop):
             loop.start()
 
     async def on_guild_join(self, guild: discord.Guild):
@@ -415,7 +424,9 @@ class Forge(discord.Client):
         return e
 
     async def check_deploy(self, p: dict):
-        sha = gitref.head_sha(p.get("git_dir", ""))
+        sha = gitref.head_sha(p.get("git_dir") or "")
+        if not sha:
+            sha = await self.remote_head(p)
         if not sha:
             return
         st, now = self.state.project(p["key"]), time.time()
@@ -435,9 +446,16 @@ class Forge(discord.Client):
         pend["why"] = why
         took = now - pend["since"]
         compare = f"https://github.com/{p['repo']}/compare/{pend['old'][:12]}...{sha[:12]}" if pend.get("n") else None
-        view = link_view(("Open site", p.get("site")), ("Changes", compare))
+        view = self.deploy_view(p, sha, compare)
         ch = self.chan(None, "deploys")
+        smoke_ok, smoke = (await self.smoke(p)) if ok else (True, "")
         e = self.deploy_embed(p, pend, "ok" if ok else "fail", took)
+        if smoke:
+            e.add_field(name="Smoke check", value=smoke, inline=False)
+        if not smoke_ok:
+            e.color = ui.YELLOW
+            await self.alert(discord.Embed(title=f"⚠️ {self.title(p)}: pages fail after the deploy", color=ui.RED, description=smoke
+                                           + "\nRoll back with the button in 🚀 deploys if this is the deploy's fault."), ping=True)
         if await self.edit(ch, pend.get("msg_id"), embed=e, view=view) is None:
             await self.send(ch, embed=e, view=view)
         if ok:
@@ -445,7 +463,11 @@ class Forge(discord.Client):
         else:
             await self.alert(discord.Embed(title=f"⚠️ {self.title(p)}: deploy is stuck", color=ui.RED, description=why), ping=True)
         hist = st.setdefault("deploys", [])
-        hist.insert(0, {"sha": sha, "at": now, "n": pend.get("n", 0), "msg": pend.get("msg", ""), "ok": ok, "took": round(took)})
+        hist.insert(0, {"sha": sha, "old": pend["old"], "at": now, "n": pend.get("n", 0), "msg": pend.get("msg", ""), "ok": ok,
+                        "took": round(took), "smoke": smoke})
+        if pend.get("msg_id") and len(hist) > 1 and hist[1].get("msg_id"):
+            await self.edit(ch, hist[1]["msg_id"], view=link_view(("Open site", p.get("site"))))   # only the newest can roll back
+        hist[0]["msg_id"] = pend.get("msg_id")
         del hist[30:]
         st["deployed"] = {"sha": sha, "at": now}
         st.pop("pending", None)
@@ -509,6 +531,8 @@ class Forge(discord.Client):
                     await self.watch_site(p, now)
             self.containers = await docker.containers(self.session, self.docker_api)
             await self.watch_containers()
+            await self.scan_errors()
+            await self.werkstatt.check_runner()
             self.history.prune(now)
             await asyncio.to_thread(self.history.save)
             await self.update_presence()
@@ -741,6 +765,44 @@ class Forge(discord.Client):
             s += f" · now: <#{j['thread']}>"
         return s
 
+    def preview_text(self) -> str:
+        pv = self.preview
+        if not pv:
+            return ""
+        return f"\n-# 👀 Preview of job **#{pv['job']}** running until {ui.ts(pv['until'])} · <#{pv['thread']}>"
+
+    async def job_delivered(self, job: dict):
+        p = self.by_key.get(job["project"])
+        if p and p.get("preview") and self.deployer:
+            task = asyncio.create_task(self.start_preview(job))
+            self.background.add(task)
+            task.add_done_callback(self.background.discard)
+
+    @loops.loop(seconds=60)
+    async def minute_loop(self):
+        """Routines, morning brief (8:00), backup test (Sunday 5:00), preview expiry."""
+        try:
+            await self.check_routines()
+            now = datetime.now(TZ)
+            day = now.strftime("%Y-%m-%d")
+            if now.hour >= 8 and self.state.get("morning_sent") != day:
+                first = self.state.get("morning_sent") is None
+                self.state.set("morning_sent", day)
+                if not first or now.hour == 8:
+                    await self.send(self.chan(None, "feed"), embed=await self.morning_embed())
+            week = now.strftime("%G-W%V")
+            if now.weekday() == 6 and now.hour >= 5 and self.state.get("backuptest_week") != week:
+                self.state.set("backuptest_week", week)
+                for p in self.projects:
+                    if (p.get("preview") or {}).get("backups_host"):
+                        await self.backup_test(p)
+            pv = self.preview
+            if pv and pv.get("until", 0) < time.time():
+                await self.stop_preview(f"Expired after {PREVIEW_HOURS} hours.")
+            self.state.save()
+        except Exception:
+            log.exception("minute loop")
+
     def workshop_text(self) -> str:
         lines = ["### 🛠️ Workshop", self.workshop_summary()]
         for j in self.werkstatt.recent(5):
@@ -846,6 +908,7 @@ class Forge(discord.Client):
         try:
             await self.upsert(self.chan(None, "control"), "panel_msg", view=panels.control(self))
             await self.upsert(self.chan_key("workshop", "board"), "board_msg", view=panels.board(self))
+            await self.upsert(self.chan_key("workshop", "routines"), "routines_msg", view=panels.routines_panel(self))
         except Exception:
             log.exception("panels")
 
@@ -1155,10 +1218,37 @@ class Forge(discord.Client):
             await i.response.edit_message(content=f"♻️ Restarting **{svc}** · output: {msg.jump_url if msg else '#audit'}", view=None)
         elif act in ("stop", "merge", "drop"):
             await self.job_button(i, act, args[0])
+        elif act == "rollback":
+            p, sha = self.by_key[args[0]], args[1]
+            target = self.previous_version(p, sha)
+            await i.response.send_message(
+                f"Roll **{self.title(p)}** back from `{sha[:7]}` to `{(target or '?')[:7]}`? Forge commits the old files as a new "
+                f"commit on `{p.get('branch', 'main')}` and deploys it.", ephemeral=True,
+                view=panels.confirm("Roll back now", f"forge:rollbackgo:{p['key']}:{sha}", "↩️"))
+        elif act == "rollbackgo":
+            await self.do_rollback(i, self.by_key[args[0]], args[1])
+        elif act == "preview":
+            job = self.werkstatt.jobs.get(args[0])
+            if not job or job["status"] != "done":
+                await i.response.send_message("This job has no open pull request.", ephemeral=True)
+                return
+            await i.response.send_message("👀 Building the preview, it appears in this thread.", ephemeral=True)
+            await self.start_preview(job)
+        elif act == "previewstop":
+            await i.response.defer(ephemeral=True)
+            await self.stop_preview(f"Stopped by {i.user.display_name}.")
+            await i.followup.send("⏹️ Preview stopped.", ephemeral=True)
+        elif act in ("errfix", "errmute"):
+            await self.error_button(i, act, args[0])
+        elif act.startswith("routine"):
+            await self.routine_button(i, act[7:], args)
+        elif act == "projectnew":
+            await self.project_form(i)
         elif act.startswith("task"):
             await self.task_button(i, act[4:], args[0])
 
-    async def open_job_form(self, i: discord.Interaction, kind: str, p: dict, task: Optional[dict] = None):
+    async def open_job_form(self, i: discord.Interaction, kind: str, p: dict, task: Optional[dict] = None, prefill: str = "",
+                            after=None):
         if (prob := self.werkstatt.problem()):
             await i.response.send_message(f"The workshop is not set up yet: {prob}", ephemeral=True)
             return
@@ -1169,7 +1259,7 @@ class Forge(discord.Client):
         else:
             fields = [("text", "What should the worker do?" if kind == "job" else "What do you want to know?", True,
                        "Be specific: what, where, what done looks like" if kind == "job" else "e.g. How does the VOD sync work?",
-                       task["text"] if task else "", True)]
+                       task["text"] if task else prefill, True)]
 
         async def done(mi: discord.Interaction, v: Dict[str, str]):
             pr = None
@@ -1180,7 +1270,9 @@ class Forge(discord.Client):
                     return
                 pr = int(v["pr"].lstrip("#"))
                 text = f"Review pull request #{pr}." + (f" Focus on: {text}" if text else "")
-            await self.start_job(mi, kind, p, text, pr, task)
+            job = await self.start_job(mi, kind, p, text, pr, task)
+            if after and job:
+                await after(job)
         await i.response.send_modal(panels.Form(f"{label} · {self.title(p)}", fields, done))
 
     async def start_job(self, i: discord.Interaction, kind: str, p: dict, text: str, pr: Optional[int] = None, task: Optional[dict] = None):
@@ -1192,6 +1284,7 @@ class Forge(discord.Client):
             self.schedule_panels(0.5)
         await self.audit(f"{KINDS[kind][0]} {i.user.display_name} started {KINDS[kind][1].lower()} **#{job['id']}** for {self.title(p)} · <#{job['thread']}>")
         await i.followup.send(f"{KINDS[kind][0]} Started job **#{job['id']}**: <#{job['thread']}>", ephemeral=True)
+        return job
 
     async def show_logs(self, i: discord.Interaction, p: dict, svc: Optional[str]):
         cs = [c for c in self.containers or [] if c["project"] == p.get("compose")]
@@ -1235,6 +1328,8 @@ class Forge(discord.Client):
                 return
             await i.response.defer()
             sha = await self.werkstatt.merge(job)
+            if self.preview.get("job") == jid:
+                await self.stop_preview("The pull request was merged.")
             p = self.by_key[job["project"]]
             await self.attempt(i.message.edit(view=link_view(("Open PR", job.get("pr_url")))), "merge buttons")
             e = discord.Embed(color=ui.GREEN, title=f"✅ PR #{job['pr']} merged",
@@ -1250,6 +1345,8 @@ class Forge(discord.Client):
         else:
             await i.response.defer()
             await self.werkstatt.drop(job)
+            if self.preview.get("job") == jid:
+                await self.stop_preview("The job was discarded.")
             await self.attempt(i.message.edit(view=None), "drop buttons")
             await i.followup.send("🗑️ Discarded: PR closed, branch deleted.")
             await self.audit(f"🗑️ {i.user.display_name} discarded job **#{jid}**")
@@ -1294,6 +1391,108 @@ class Forge(discord.Client):
             self.state.save()
             self.schedule_panels(0.5)
 
+    async def error_button(self, i: discord.Interaction, act: str, eid: str):
+        e = self.errors.get(eid)
+        if e is None:
+            await i.response.send_message("Forge no longer knows this error.", ephemeral=True)
+            return
+        if act == "errmute":
+            e["muted"] = not e.get("muted")
+            self.state.save()
+            await i.response.edit_message(embed=self.error_embed(e), view=panels.error_view(e))
+            return
+        p = self.by_key.get(e["project"])
+
+        async def after(job):
+            e["job"] = job["id"]
+            self.state.save()
+            await self.edit(self.chan(None, "alerts"), e.get("msg"), embed=self.error_embed(e), view=panels.error_view(e))
+        await self.open_job_form(i, "job", p, prefill=self.error_prompt(e)[:3900], after=after)
+
+    async def routine_button(self, i: discord.Interaction, act: str, args: List[str]):
+        if act in ("add", "tpl"):
+            p = self.by_key[args[0]]
+            if act == "tpl":
+                emoji, name, kind, when, prompt = routines_mod.TEMPLATES[args[1]]
+                r = self.add_routine(p["key"], kind, prompt, when, name)
+                r["template"] = args[1]
+                self.state.save()
+                await i.response.send_message(f"⏰ Added **{name}** for {self.title(p)}: {routines_mod.describe(r['schedule'])}, "
+                                              f"first run {ui.ts(r['next'])}.", ephemeral=True)
+                return
+
+            async def added(mi, v):
+                try:
+                    r = self.add_routine(p["key"], v.get("kind", "job").lower(), v["prompt"], v["when"], v.get("name", ""))
+                except ValueError as ex:
+                    await mi.response.send_message(str(ex), ephemeral=True)
+                    return
+                await mi.response.send_message(f"⏰ Added **{r['name']}**, first run {ui.ts(r['next'])}.", ephemeral=True)
+            await i.response.send_modal(panels.Form(f"New routine · {self.title(p)}", [
+                ("name", "Name", False, "e.g. Weekly dependency updates", "", False),
+                ("prompt", "What should the worker do?", True, "Same as a job description", "", True),
+                ("when", "When (Berlin time)", False, "daily 06:00 · mon 09:00 · monthly 1 09:00", "mon 06:00", True),
+                ("kind", "job (may change code) or ask (read only)", False, "job or ask", "job", True)], added))
+            return
+        r = self.routines.get(args[0])
+        if r is None:
+            await i.response.send_message("This routine does not exist any more.", ephemeral=True)
+            return
+        if act == "open":
+            e, v = panels.routine_card(self, r)
+            await i.response.send_message(embed=e, view=v, ephemeral=True)
+        elif act == "run":
+            await i.response.defer(ephemeral=True, thinking=True)
+            job = await self.run_routine(r, i.user)
+            await i.followup.send(f"▶️ Started job **#{job['id']}**: <#{job['thread']}>" if job else "The workshop is not ready.", ephemeral=True)
+        elif act == "pause":
+            r["paused"] = not r.get("paused")
+            if not r["paused"]:
+                r["next"] = routines_mod.next_run(r["schedule"], time.time())
+            self.state.save()
+            self.schedule_panels(0.5)
+            e, v = panels.routine_card(self, r)
+            await i.response.edit_message(embed=e, view=v)
+        elif act == "del":
+            self.routines.pop(r["id"], None)
+            self.state.save()
+            self.schedule_panels(0.5)
+            await i.response.edit_message(content=f"🗑️ Routine **{r['name']}** deleted.", embed=None, view=None)
+        elif act == "edit":
+            async def edited(mi, v):
+                sched = routines_mod.parse(v["when"])
+                if not sched:
+                    await mi.response.send_message("Could not read the schedule. Examples: `daily 06:00`, `mon 09:00`, `monthly 1 09:00`.",
+                                                   ephemeral=True)
+                    return
+                r.update(name=v["name"] or r["name"], prompt=v["prompt"], schedule=sched, next=routines_mod.next_run(sched, time.time()))
+                self.state.save()
+                self.schedule_panels(0.5)
+                e, view = panels.routine_card(self, r)
+                await mi.response.edit_message(embed=e, view=view)
+            await i.response.send_modal(panels.Form(f"Routine · {r['name']}", [
+                ("name", "Name", False, "", r["name"], False),
+                ("prompt", "What should the worker do?", True, "", r["prompt"], True),
+                ("when", "When (Berlin time)", False, "", routines_mod.describe(r["schedule"]), True)], edited))
+
+    async def project_form(self, i: discord.Interaction):
+        async def done(mi: discord.Interaction, v: Dict[str, str]):
+            await mi.response.defer(ephemeral=True, thinking=True)
+            try:
+                p, notes = await self.add_project(v)
+            except ValueError as ex:
+                await mi.followup.send(f"❌ {ex}", ephemeral=True)
+                return
+            await self.audit(f"➕ {mi.user.display_name} added the project **{self.title(p)}** ({p['repo']})")
+            await mi.followup.send(f"{p['emoji']} **{self.title(p)}** is set up: channels, status, commits, workshop."
+                                   + "".join(f"\n· {n}" for n in notes), ephemeral=True)
+        await i.response.send_modal(panels.Form("New project", [
+            ("name", "Name", False, "e.g. kenzxo.dev", "", True),
+            ("repo", "GitHub repo (owner/name)", False, "e.g. k3nzxo/kenzxo-site · created if missing", "", True),
+            ("site", "Website (optional)", False, "https://… · health check and smoke check", "", False),
+            ("folder", "Server folder (optional, enables deploy)", False, "e.g. ~/kenzxo-site", "", False),
+            ("rules", "Notes for the workers (optional)", True, "Stack, how to test, style rules …", "", False)], done))
+
     # ------------------------------------------------------------ messages in job threads
     async def on_message(self, m: discord.Message):
         if m.author.bot or not isinstance(m.channel, discord.Thread) or not self.ours(m.guild):
@@ -1309,10 +1508,10 @@ def main():
     token = os.environ.get("DISCORD_TOKEN", "").strip()
     if not token:
         raise SystemExit("DISCORD_TOKEN is missing (put it in .env)")
-    with open(os.environ.get("PROJECTS_PATH", "projects.json"), encoding="utf-8") as f:
-        projects = json.load(f)
     gid = os.environ.get("GUILD_ID", "").strip()
     state_path = os.environ.get("STATE_PATH", "data/state.json")
+    projects = projmod.load(os.environ.get("PROJECTS_PATH", "projects.json"),
+                            os.path.join(os.path.dirname(state_path) or ".", "projects.json"))
 
     def make(content: bool) -> Forge:
         return Forge(projects, State(state_path), History(os.path.join(os.path.dirname(state_path) or ".", "history.json")),

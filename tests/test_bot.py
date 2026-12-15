@@ -72,6 +72,10 @@ def make(tmp_path, projects=(P,)):
         b.edited.append((ch, mid, kw))
         return True
     b.send, b.edit = send, edit
+
+    async def smoke(p):
+        return True, "✅ 1/1 pages OK"
+    b.smoke = smoke
     for cat, _, _, chans in b.layout():
         for n, *_ in chans:
             b.ch[(cat, n)] = Ch(f"{cat}/{n}")
@@ -269,7 +273,7 @@ def test_commands_registered(tmp_path):
     from forge.commands import add_commands
     add_commands(b)
     cmds = {c.name: c for c in b.tree.get_commands()}
-    assert set(cmds) == {"status", "commits", "deploys", "deploy", "logs", "job", "ask", "review", "jobs", "continue", "task", "tasks", "help"}
+    assert set(cmds) == {"status", "commits", "deploys", "deploy", "logs", "job", "ask", "review", "jobs", "continue", "task", "tasks", "help", "project", "usage", "backuptest", "errors", "preview"}
     assert [p.name for p in cmds["job"].parameters] == ["task", "project"]
 
 

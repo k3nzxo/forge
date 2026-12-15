@@ -81,3 +81,14 @@ class GitHub:
         except GitHubError as e:
             if e.status not in (404, 422):
                 raise
+
+    async def repo(self, repo: str) -> Optional[dict]:
+        try:
+            return await self.get(f"/repos/{repo}")
+        except GitHubError as e:
+            if e.status == 404:
+                return None
+            raise
+
+    async def create_repo(self, name: str, private: bool = True) -> dict:
+        return await self.request("POST", "/user/repos", json={"name": name, "private": private, "auto_init": True})

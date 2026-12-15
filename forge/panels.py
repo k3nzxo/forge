@@ -8,6 +8,7 @@ from typing import Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 import discord
 from discord import ui as dui
 
+from . import routines as rt
 from . import ui
 
 Btn = discord.ButtonStyle
@@ -67,7 +68,7 @@ def dashboard(bot, fname: str) -> dui.LayoutView:
 
 
 # ------------------------------------------------------------------ channel cards
-OWN_MESSAGE = {("hq", "dashboard"), ("hq", "control"), ("workshop", "board")}
+OWN_MESSAGE = {("hq", "dashboard"), ("hq", "control"), ("workshop", "board"), ("workshop", "routines")}
 INFO = {
     ("hq", "feed"): ("📰", "Feed", "Everything from every project in one line each: commits, pull requests, deploys, incidents. "
                      "Every Monday at 9:00 the weekly report lands here."),
@@ -83,7 +84,8 @@ INFO = {
     ("system", "audit"): ("🧾", "Audit log", "Everything Forge did on your behalf: deploys and restarts with their full output, "
                           "merges, discards and started jobs."),
 }
-COMMANDS = [("/status", "project status"), ("/commits", "latest commits"), ("/deploys", "recent deploys"), ("/deploy", "deploy now"),
+COMMANDS = [("/project new", "add a project"), ("/errors", "errors found in the logs"), ("/preview", "preview links or stop it"),
+            ("/backuptest", "check that the newest backup restores"), ("/usage", "what the workers used"),("/status", "project status"), ("/commits", "latest commits"), ("/deploys", "recent deploys"), ("/deploy", "deploy now"),
             ("/logs", "container logs and restart"), ("/job", "let a worker build something"), ("/ask", "question about the code"),
             ("/review", "review a pull request"), ("/jobs", "all jobs"), ("/continue", "more instructions in a job thread"),
             ("/task", "add a task to the board"), ("/tasks", "list all tasks"), ("/help", "everything at a glance")]
@@ -144,6 +146,13 @@ def info_body(bot, ck: str, key: str, p: Optional[dict]) -> str:
                 up = bot.history.uptime(q["key"], now - 7 * 86400)
                 out.append(f"{q.get('emoji', '◆')} **{bot.title(q)}** · " + (f"{up:.2f} % up (7d)" if up is not None else "measuring")
                            + (f" · last incident {ui.ts(incs[0]['since'])}, {ui.dur(incs[0]['took'])}" if incs else " · no incident yet"))
+        errs = sorted((e for e in bot.errors.values() if not e.get("muted")), key=lambda e: e["last"], reverse=True)
+        if errs:
+            out.append(f"**Errors in the logs** · {len(errs)} · " + " · ".join(f"{ui.first_line(e['title'], 40)} ({e['count']}×)" for e in errs[:3]))
+        for q in bot.projects:
+            bt = bot.state.project(q["key"]).get("backuptest")
+            if bt:
+                out.append(f"💾 {bot.title(q)} backup test {'✅ restore works' if bt.get('ok') else '❌ restore failed'} {ui.ts(bt['at'])}")
         return "\n".join(out)
     if (ck, key) == ("hq", "feed"):
         out = []
@@ -155,7 +164,7 @@ def info_body(bot, ck: str, key: str, p: Optional[dict]) -> str:
         return "\n".join(out)
     if (ck, key) == ("workshop", "jobs"):
         js = bot.werkstatt.recent(6)
-        head = "**Workshop** · " + bot.workshop_summary()
+        head = "**Workshop** · " + bot.workshop_summary() + "\n💸 " + bot.usage_text().split("\n")[0]
         if not js:
             return head + "\n-# No jobs yet. Start one in ⚡ control (**Job** / **Ask**) or from a task on 📋 board."
         return head + "\n" + "\n".join(f"{JOB_STATUS.get(j['status'], j['status'])} · **#{j['id']}** <#{j['thread']}>"
@@ -184,10 +193,11 @@ def control(bot) -> dui.LayoutView:
                        button("Deploy", f"forge:deploy:{k}", "🚀", Btn.success, disabled=not (p.get("deploy") and bot.deployer)),
                        button("Containers", f"forge:svc:{k}", "📦", disabled=not p.get("compose"))))
     c.add_item(dui.Separator(spacing=discord.SeparatorSpacing.large))
-    c.add_item(dui.TextDisplay(bot.workshop_text()))
+    c.add_item(dui.TextDisplay(bot.workshop_text() + bot.preview_text()))
     jobs_ch, board_ch = bot.chan_key("workshop", "jobs"), bot.chan_key("workshop", "board")
-    c.add_item(row(link("All jobs", chan_url(jobs_ch), "🛠️") if jobs_ch else None,
+    c.add_item(row(link("All jobs", chan_url(jobs_ch), "🔧") if jobs_ch else None,
                    link("Task board", chan_url(board_ch), "📋") if board_ch else None,
+                   button("New project", "forge:projectnew:x", "➕"),
                    button("Refresh", "forge:refresh:panel", "🔄")))
     v.add_item(c)
     return v
@@ -252,6 +262,62 @@ def task_card(bot, t: dict) -> Tuple[discord.Embed, dui.View]:
         v.add_item(button("Done", f"forge:taskdone:{t['id']}", "✅", Btn.success))
     v.add_item(button("Delete", f"forge:taskdel:{t['id']}", "🗑️", Btn.danger))
     return e, v
+
+
+# ------------------------------------------------------------------ routines
+def routines_panel(bot) -> dui.LayoutView:
+    v = dui.LayoutView(timeout=None)
+    c = dui.Container(accent_colour=discord.Colour(ui.BLUE))
+    rs = bot.routines
+    c.add_item(dui.TextDisplay("# ⏰ Routines\nJobs that run on their own on a schedule. Each run opens a normal job thread in 🔧 jobs, "
+                               "so you get a pull request or an answer like always.\n"
+                               "-# Schedules: `daily 06:00` · `mon 09:00` · `monthly 1 09:00` (Berlin time)"))
+    n = max(1, len(bot.projects))
+    cap = max(1, (40 - 4 - 6 * n) // (3 * n))
+    for p in bot.projects:
+        mine = sorted((r for r in rs.values() if r["project"] == p["key"]), key=lambda r: r["next"])
+        c.add_item(dui.Separator(spacing=discord.SeparatorSpacing.large))
+        c.add_item(dui.TextDisplay(f"### {p.get('emoji', '◆')} {bot.title(p)}" + ("" if mine else "\n-# No routines yet.")))
+        for r in mine[:cap]:
+            c.add_item(dui.Section(dui.TextDisplay(routine_text(bot, r)), accessory=button("Manage", f"forge:routineopen:{r['id']}", "⚙️")))
+        have = {r.get("template") for r in mine}
+        c.add_item(row(button("Add routine", f"forge:routineadd:{p['key']}", "➕"),
+                       *[button(name, f"forge:routinetpl:{p['key']}:{k}", emoji) for k, (emoji, name, *_) in rt.TEMPLATES.items()
+                         if k not in have]))
+    v.add_item(c)
+    return v
+
+
+def routine_text(bot, r: dict) -> str:
+    state = "⏸️ paused" if r.get("paused") else f"next {ui.ts(r['next'])}"
+    sub = [f"{'🛠️ job' if r['kind'] == 'job' else '💬 ask'} · {rt.describe(r['schedule'])}", state]
+    job = bot.werkstatt.jobs.get(str(r.get("job") or ""))
+    if job:
+        sub.append(f"last: {JOB_STATUS.get(job['status'], job['status'])} <#{job['thread']}>")
+    return f"**{ui.first_line(r['name'], 80)}**\n-# " + " · ".join(sub)
+
+
+def routine_card(bot, r: dict) -> Tuple[discord.Embed, dui.View]:
+    p = bot.by_key.get(r["project"])
+    e = discord.Embed(title=f"⏰ {r['name']}", description=r["prompt"][:3500], color=ui.BLUE)
+    e.set_author(name=bot.title(p) if p else r["project"])
+    e.add_field(name="Schedule", value=rt.describe(r["schedule"]))
+    e.add_field(name="Next run", value="paused" if r.get("paused") else ui.ts(r["next"]))
+    e.add_field(name="Runs", value=str(r.get("runs", 0)))
+    v = dui.View(timeout=600)
+    v.add_item(button("Run now", f"forge:routinerun:{r['id']}", "▶️", Btn.primary))
+    v.add_item(button("Edit", f"forge:routineedit:{r['id']}", "✏️"))
+    v.add_item(button("Resume" if r.get("paused") else "Pause", f"forge:routinepause:{r['id']}", "▶️" if r.get("paused") else "⏸️"))
+    v.add_item(button("Delete", f"forge:routinedel:{r['id']}", "🗑️", Btn.danger))
+    return e, v
+
+
+# ------------------------------------------------------------------ errors
+def error_view(e: dict) -> dui.View:
+    v = dui.View(timeout=None)
+    v.add_item(button("Fix with worker", f"forge:errfix:{e['id']}", "🔧", Btn.primary, disabled=bool(e.get("job"))))
+    v.add_item(button("Unmute" if e.get("muted") else "Mute", f"forge:errmute:{e['id']}", "🔔" if e.get("muted") else "🔕"))
+    return v
 
 
 # ------------------------------------------------------------------ small ephemeral views

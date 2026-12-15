@@ -1,0 +1,58 @@
+# Preview of a job's branch: its own database (restored from the newest backup), api and web.
+# No secrets of the live site: no Discord, YouTube or AI keys, nothing is sent anywhere. Login only via dev login.
+# Reachable through the Forge preview gate (only for the owner) at PREVIEW_HOST.
+name: juiced-preview
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: juiced
+      POSTGRES_PASSWORD: preview
+      POSTGRES_DB: juiced
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U juiced -d juiced"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    mem_limit: 384m
+
+  restore:
+    image: postgres:16-alpine
+    depends_on:
+      db: {condition: service_healthy}
+    environment: {PGHOST: db, PGUSER: juiced, PGPASSWORD: preview, PGDATABASE: juiced}
+    volumes: ["${PREVIEW_BACKUPS}:/backups:ro"]
+    entrypoint: ["sh", "-c", "f=$$(ls -1 /backups/*.dump 2>/dev/null | tail -1); if [ -n \"$$f\" ]; then pg_restore --no-owner --no-acl -d juiced \"$$f\" && echo restored $$f || echo restore had warnings; else echo no backup, empty database; fi"]
+    mem_limit: 256m
+
+  api:
+    build: ${PREVIEW_SRC}/api
+    depends_on:
+      restore: {condition: service_completed_successfully}
+    environment:
+      ENV: preview
+      DEV_LOGIN: "1"
+      DATABASE_URL: postgresql://juiced:preview@db:5432/juiced
+      PUBLIC_URL: https://${PREVIEW_HOST}
+      SECRET_KEY: ${PREVIEW_SECRET}
+      VOD_DIR: /data/vods
+      VOD_UPLOAD_DIR: /data/uploads
+    tmpfs: [/data]
+    mem_limit: 512m
+    cpus: 1.0
+
+  web:
+    build: ${PREVIEW_SRC}/web
+    depends_on: [api]
+    networks:
+      default:
+      edge:
+        aliases: [juiced-preview-web]
+    mem_limit: 128m
+
+networks:
+  edge:
+    name: juiced_edge
+    external: true

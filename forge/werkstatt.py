@@ -15,6 +15,7 @@ import signal
 import time
 from typing import Dict, List, Optional, Tuple
 
+import aiohttp
 import discord
 
 from . import ui
@@ -130,6 +131,11 @@ class Werkstatt:
         self.claude_cmd: List[str] = ["claude"]
         self.git_base = os.environ.get("GIT_BASE_URL", "https://github.com")
         self.on_change = None          # callback: something changed (dashboard, board)
+        self.on_delivered = None       # callback(job): a pull request is ready (preview)
+        self.runner_url = os.environ.get("RUNNER_URL", "")      # worker container; empty = run claude here (tests)
+        self.runner_ok = False
+        self.session = None            # aiohttp session for the runner (set by the bot)
+        self.exit: Tuple[Optional[int], List[str]] = (None, [])
 
     # ------------------------------------------------------------ state
     @property
@@ -140,6 +146,8 @@ class Werkstatt:
         return jobs
 
     def problem(self) -> Optional[str]:
+        if self.runner_url:
+            return None if self.runner_ok else "The worker container is not reachable or has no Claude access."
         if not shutil.which(self.claude_cmd[0]):
             return "Claude Code is not installed in the container."
         if not (os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") or os.environ.get("ANTHROPIC_API_KEY")):
@@ -241,14 +249,76 @@ class Werkstatt:
             job["status"] = "stopped"
             await self.changed()
             return True
-        if job["status"] == "running" and self.current == job["id"] and self.proc:
+        if job["status"] == "running" and self.current == job["id"]:
             job["stop"] = True
+            await self.kill(job)
+            return True
+        return False
+
+    async def kill(self, job: dict):
+        if self.runner_url:
+            try:
+                async with self.session.post(f"{self.runner_url}/stop/{job['id']}", headers=self.runner_headers()) as r:
+                    await r.read()
+            except Exception as e:
+                log.warning("stop via runner: %s", e)
+        elif self.proc:
             try:
                 os.killpg(self.proc.pid, signal.SIGTERM)
             except (ProcessLookupError, AttributeError, PermissionError):
                 self.proc.terminate()
-            return True
-        return False
+
+    def runner_headers(self) -> dict:
+        return {"X-Forge-Secret": os.environ.get("RUNNER_SECRET", "")}
+
+    async def check_runner(self):
+        if not self.runner_url or self.session is None:
+            return
+        try:
+            async with self.session.get(f"{self.runner_url}/health", timeout=aiohttp.ClientTimeout(total=5)) as r:
+                self.runner_ok = r.status == 200 and bool((await r.json()).get("claude"))
+        except Exception:
+            self.runner_ok = False
+
+    async def lines(self, job: dict, cmd: List[str], wt: str):
+        """Output lines of claude, here or in the worker container. Afterwards self.exit = (code, stderr tail)."""
+        self.exit = (None, [])
+        if self.runner_url:
+            async with self.session.post(f"{self.runner_url}/run", headers=self.runner_headers(),
+                                         json={"args": cmd, "cwd": wt, "job": job["id"]},
+                                         timeout=aiohttp.ClientTimeout(total=None, sock_read=MAX_RUNTIME)) as r:
+                if r.status != 200:
+                    self.exit = (1, [f"runner: {r.status} {await r.text()}"])
+                    return
+                async for line in r.content:
+                    if line.startswith(b'{"type": "__exit__"'):
+                        ev = json.loads(line)
+                        self.exit = (ev.get("code"), ev.get("stderr") or [])
+                        continue
+                    yield line
+            return
+        env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
+        env["CI"] = "1"
+        self.proc = await asyncio.create_subprocess_exec(*cmd, cwd=wt, env=env, limit=32 * 1024 * 1024,
+                                                         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                                                         start_new_session=True)
+        err: List[str] = []
+
+        async def read_err():
+            async for line in self.proc.stderr:
+                err.append(line.decode("utf-8", "replace").rstrip())
+                del err[:-20]
+        et = asyncio.create_task(read_err())
+        try:
+            async for line in self.proc.stdout:
+                yield line
+            await self.proc.wait()
+        finally:
+            if self.proc.returncode is None:
+                await self.kill(job)
+                await self.proc.wait()
+            await asyncio.wait([et], timeout=2)
+            self.exit = (self.proc.returncode, err)
 
     # ------------------------------------------------------------ working
     async def worker(self):
@@ -382,21 +452,10 @@ class Werkstatt:
         else:
             await live.edit(embed=self.live_embed(job, run, project), view=stop_view)
         wt = await self.prepare(job, project)
-        env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
-        env["CI"] = "1"
-        self.proc = await asyncio.create_subprocess_exec(*self.command(job, project), cwd=wt, env=env, limit=32 * 1024 * 1024,
-                                                         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                                                         start_new_session=True)
-        last_edit, err_tail = 0.0, []
-
-        async def read_err():
-            async for line in self.proc.stderr:
-                err_tail.append(line.decode("utf-8", "replace").rstrip())
-                del err_tail[:-20]
-        err_task = asyncio.create_task(read_err())
+        last_edit = 0.0
         try:
             async with asyncio.timeout(MAX_RUNTIME):
-                async for line in self.proc.stdout:
+                async for line in self.lines(job, self.command(job, project), wt):
                     try:
                         ev = json.loads(line)
                     except ValueError:
@@ -410,21 +469,16 @@ class Werkstatt:
                             await live.edit(embed=self.live_embed(job, run, project))
                         except discord.HTTPException:
                             pass
-                await self.proc.wait()
         except TimeoutError:
             job["stop"] = True
-            try:
-                os.killpg(self.proc.pid, signal.SIGTERM)
-            except Exception:
-                self.proc.kill()
-            await self.proc.wait()
-            err_tail.append(f"stopped after {MAX_RUNTIME // 60} minutes")
-        await asyncio.wait([err_task], timeout=2)
+            await self.kill(job)
+            self.exit = (self.exit[0], self.exit[1] + [f"stopped after {MAX_RUNTIME // 60} minutes"])
+        code, err_tail = self.exit
         res = run.result or {}
         job["cost"] = round(job.get("cost", 0) + float(res.get("total_cost_usd") or 0), 4)
         job["turns"] = job.get("turns", 0) + int(res.get("num_turns") or 0)
         stopped = bool(job.get("stop"))
-        failed = not stopped and (self.proc.returncode != 0 or res.get("is_error") or not res)
+        failed = not stopped and (code != 0 or res.get("is_error") or not res)
         if live:
             await live.edit(embed=self.live_embed(job, run, project, "stop" if stopped else ("fail" if failed else "ok")), view=None)
         if stopped or failed:
@@ -491,7 +545,51 @@ class Werkstatt:
         e.description = ui.lines_capped([f"`{line[:7]}` {line[8:]}" for line in log_.strip().splitlines()], 1500)
         e.add_field(name="Changes", value=stat.strip() or "–", inline=False)
         e.set_footer(text="Merge brings it into main · keep writing here to continue working on it")
-        await self.post_answer(job, answer, run, extra=e, view=WorkView(job["id"], pr_url=pr["html_url"]))
+        await self.post_answer(job, answer, run, extra=e, view=WorkView(job["id"], pr_url=pr["html_url"],
+                                                                        preview=bool(project.get("preview"))))
+        if self.on_delivered:
+            try:
+                await self.on_delivered(job)
+            except Exception as ex:
+                log.warning("after delivery: %s", ex)
+
+    # ------------------------------------------------------------ rollback
+    async def rollback(self, project: dict, target: str, live: str) -> str:
+        """New commit on the main branch whose files are exactly those of `target`. Keeps history, works across
+        merges. Refuses when the branch has moved past the live version. Returns the new commit."""
+        env, branch = git_env(self.token), project.get("branch", "main")
+        base = os.path.join(WORK, "repos", project["key"])
+        if not os.path.isdir(os.path.join(base, ".git")):
+            code, out = await sh("git", "clone", "--quiet", f"{self.git_base}/{project['repo']}.git", base, env=env, timeout=900)
+            if code:
+                raise RuntimeError(f"clone failed: {out[-300:]}")
+        await sh("git", "config", "user.name", os.environ.get("GIT_NAME", "k3nzxo"), cwd=base)
+        await sh("git", "config", "user.email", os.environ.get("GIT_EMAIL", "k3nzxo@users.noreply.github.com"), cwd=base)
+        code, out = await sh("git", "fetch", "--quiet", "--prune", "origin", cwd=base, env=env)
+        if code:
+            raise RuntimeError(f"git fetch failed: {out[-300:]}")
+        code, tip = await sh("git", "rev-parse", f"origin/{branch}", cwd=base)
+        if tip.strip() != live:
+            raise RuntimeError(f"`{branch}` has new commits since this deploy ({tip.strip()[:7]}), roll back by hand.")
+        wt = os.path.join(WORK, "jobs", f"rollback-{target[:7]}")
+        await sh("git", "worktree", "remove", "--force", wt, cwd=base)
+        code, out = await sh("git", "worktree", "add", "--detach", wt, f"origin/{branch}", cwd=base)
+        if code:
+            raise RuntimeError(f"worktree failed: {out[-300:]}")
+        try:
+            for cmd in (("git", "read-tree", "-u", "--reset", target),
+                        ("git", "commit", "-q", "--allow-empty", "-m",
+                         (project.get("rollback_msg") or "Roll back to {sha} (via Forge)").format(sha=target[:7]))):
+                code, out = await sh(*cmd, cwd=wt)
+                if code:
+                    raise RuntimeError(f"{cmd[1]} failed: {out[-300:]}")
+            code, out = await sh("git", "push", "--quiet", "origin", f"HEAD:refs/heads/{branch}", cwd=wt, env=env)
+            if code:
+                raise RuntimeError(f"push failed: {out[-300:]}")
+            code, sha = await sh("git", "rev-parse", "HEAD", cwd=wt)
+            return sha.strip()
+        finally:
+            await sh("git", "worktree", "remove", "--force", wt, cwd=base)
 
     # ------------------------------------------------------------ buttons
     async def merge(self, job: dict) -> str:
@@ -526,11 +624,14 @@ class Werkstatt:
 class WorkView(discord.ui.View):
     """Buttons under the live message and the result. custom_ids carry the job number, so they work after restarts."""
 
-    def __init__(self, jid: str, running: bool = False, pr_url: Optional[str] = None):
+    def __init__(self, jid: str, running: bool = False, pr_url: Optional[str] = None, preview: bool = False):
         super().__init__(timeout=None)
         if running:
             self.add_item(discord.ui.Button(label="Stop", emoji="⏹️", style=discord.ButtonStyle.secondary, custom_id=f"forge:stop:{jid}"))
         if pr_url:
             self.add_item(discord.ui.Button(label="Merge", emoji="✅", style=discord.ButtonStyle.success, custom_id=f"forge:merge:{jid}"))
             self.add_item(discord.ui.Button(label="Discard", emoji="🗑️", style=discord.ButtonStyle.danger, custom_id=f"forge:drop:{jid}"))
+            if preview:
+                self.add_item(discord.ui.Button(label="Preview", emoji="👀", style=discord.ButtonStyle.primary,
+                                                custom_id=f"forge:preview:{jid}"))
             self.add_item(discord.ui.Button(label="Open PR", url=pr_url))

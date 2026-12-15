@@ -15,7 +15,19 @@
     },
     "rules": "Project: guild website juiced.team (Astro 5 in web/, FastAPI in api/). UI texts live in web/src/i18n/*.ts: always maintain all 10 languages (en, de, fr, es, pt, ru, tr, pl, fi, ar). When a feature changes, update the help assistant too (api/app/help_kb.md, helproute.py, helpextra.py, helpctx.py). Keep the line endings of files. Commit messages in German. Tests: cd api && python -m pytest -q (pip install -r requirements.txt in a venv first if needed). Web: cd web && npm ci && npm run build. No features that duplicate Discord or the game.",
     "title": "juiced.team",
-    "emoji": "🧃"
+    "emoji": "🧃",
+    "preview": {
+      "host": "preview.juiced.team",
+      "backups_host": "/mnt/storagebox/juiced-backups",
+      "login": "/api/auth/dev-login?name=kenzxo&rank=leader"
+    },
+    "pages": [
+      "/",
+      "/en/",
+      "/de/",
+      "/api/health"
+    ],
+    "rollback_msg": "Zurückgesetzt auf {sha} (Rollback über Forge)"
   },
   {
     "key": "forge",
@@ -27,11 +39,12 @@
     "self": true,
     "deploy": {
       "dir": "~/forge",
-      "cmd": "git pull --ff-only && docker compose up -d --build forge"
+      "cmd": "git pull --ff-only && docker compose up -d --build forge worker preview-gate"
     },
     "rules": "Project: this Discord bot (Python, discord.py). Tests: python -m pytest -q. All bot texts in English.",
     "title": "Forge",
     "emoji": "⚒️",
-    "cat_emoji": "🔥"
+    "cat_emoji": "🔥",
+    "pages": []
   }
 ]

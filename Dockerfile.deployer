@@ -2,6 +2,5 @@ FROM docker:28-cli
 RUN apk add --no-cache python3 py3-aiohttp git openssh-client \
  && adduser -D -u 1000 forge
 COPY forge/deployer.py /app/deployer.py
-COPY projects.json /app/projects.json
-ENV PROJECTS_PATH=/app/projects.json PYTHONUNBUFFERED=1
+ENV PYTHONUNBUFFERED=1
 ENTRYPOINT ["python3", "/app/deployer.py"]

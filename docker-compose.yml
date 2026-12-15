@@ -1,4 +1,5 @@
 services:
+  # the bot: Discord, GitHub, monitoring. No Docker access, does not run Claude itself.
   forge:
     build: .
     restart: unless-stopped
@@ -10,19 +11,43 @@ services:
       WORK_DIR: /work
       DOCKER_API: http://docker-proxy:2375
       DEPLOYER_URL: http://deployer:8099
+      RUNNER_URL: http://worker:8098
+      CLAUDE_CODE_OAUTH_TOKEN: ""             # only the worker container gets the Claude access
+      ANTHROPIC_API_KEY: ""
     volumes:
       - ./data:/data
-      - ./work:/work                          # Arbeitskopien der Werkstatt
-      - ./data/claude:/home/forge/.claude     # Claude-Code-Verläufe (für "im Thread weiterschreiben")
-      # nur lesen: welcher Stand gerade auf dem Server liegt, und die Backups
+      - ./work:/work                          # job folders (shared with the worker)
+      # read only: which commit is on the server, and the backups
       - ../juiced/.git:/projects/juiced/.git:ro
       - ./.git:/projects/forge/.git:ro
       - /mnt/storagebox/juiced-backups:/backups/juiced:ro
-    mem_limit: 2g
-    cpus: 1.5
-    depends_on: [docker-proxy, deployer]
+    mem_limit: 768m
+    cpus: 1.0
+    networks: [default, workers]
+    depends_on: [docker-proxy, deployer, worker]
 
-  # Container-Liste für Forge, nur lesen: Forge selbst bekommt keinen Docker-Zugriff
+  # Claude workers: only the Claude access and the job folders. No Discord, GitHub or deploy keys, no Docker,
+  # cannot reach the deployer (own network, only the bot talks to it).
+  worker:
+    build: .
+    restart: unless-stopped
+    user: "1000:1000"
+    command: ["python", "-m", "forge.runner"]
+    environment:
+      TZ: Europe/Berlin
+      WORK_DIR: /work
+      RUNNER_SECRET: ${RUNNER_SECRET:-}
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      CLAUDE_MODEL: ${CLAUDE_MODEL:-}
+    volumes:
+      - ./work:/work
+      - ./data/claude:/home/forge/.claude     # conversations, so "keep writing in the thread" works
+    mem_limit: 1536m
+    cpus: 1.5
+    networks: [workers]
+
+  # container list and logs for Forge, read only
   docker-proxy:
     image: tecnativa/docker-socket-proxy:latest
     restart: unless-stopped
@@ -33,7 +58,8 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     mem_limit: 64m
 
-  # führt NUR die Deploy-Befehle aus projects.json aus, nur aus dem internen Netz, nur mit DEPLOY_SECRET
+  # runs ONLY: deploy commands from projects.json, restart of a project service, previews, backup test.
+  # Only reachable from the bot's network, only with DEPLOY_SECRET.
   deployer:
     build:
       context: .
@@ -44,7 +70,30 @@ services:
     environment:
       DEPLOY_SECRET: ${DEPLOY_SECRET:-}
       HOME: ${HOME}
+      FORGE_DIR: ${PWD}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${HOME}:${HOME}
     mem_limit: 256m
+
+  # lets only the owner (secret link from Discord) into the preview site
+  preview-gate:
+    build: .
+    restart: unless-stopped
+    user: "1000:1000"
+    command: ["python", "-m", "forge.gate"]
+    environment:
+      PREVIEW_STATE: /forge-data/preview.json
+    volumes:
+      - ./data:/forge-data:ro
+    mem_limit: 128m
+    networks:
+      edge:
+        aliases: [forge-preview-gate]
+
+networks:
+  workers:
+    internal: false
+  edge:
+    name: juiced_edge
+    external: true

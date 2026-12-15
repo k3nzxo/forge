@@ -77,12 +77,12 @@ def demux(raw: bytes) -> str:
     return raw.decode("utf-8", "replace")
 
 
-async def logs(session: aiohttp.ClientSession, base: str, name: str, tail: int = 40) -> Optional[str]:
+async def logs(session: aiohttp.ClientSession, base: str, name: str, tail: int = 40, since: Optional[int] = None) -> Optional[str]:
     if not base or not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$", name):
         return None
     try:
         async with session.get(f"{base.rstrip('/')}/containers/{name}/logs",
-                               params={"stdout": "1", "stderr": "1", "tail": str(tail)},
+                               params={"stdout": "1", "stderr": "1", "tail": str(tail), **({"since": str(since)} if since else {})},
                                timeout=aiohttp.ClientTimeout(total=10)) as r:
             if r.status != 200:
                 return None

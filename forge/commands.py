@@ -172,6 +172,81 @@ def add_commands(bot):
         await i.response.send_message(embed=discord.Embed(title="📋 Tasks", color=ui.PURPLE, description=ui.lines_capped(lines)),
                                       ephemeral=True)
 
+    project = app_commands.Group(name="project", description="Add or remove projects")
+
+    @project.command(name="new", description="Add a project: channels, status, commits, deploy and workshop")
+    async def project_new(i: discord.Interaction):
+        if not await allowed(i, owner=True):
+            return
+        await bot.project_form(i)
+
+    @project.command(name="remove", description="Stop tracking a project you added (channels are kept and archived)")
+    @app_commands.describe(project="Which project")
+    @app_commands.choices(project=[c for c in choices if bot.by_key[c.value].get("added")] or choices)
+    async def project_remove(i: discord.Interaction, project: app_commands.Choice[str]):
+        if not await allowed(i, owner=True):
+            return
+        await i.response.defer(ephemeral=True, thinking=True)
+        ok = await bot.remove_project(project.value)
+        await i.followup.send(f"🗄 {project.name} is no longer tracked, its channels are archived." if ok else
+                              "Only projects added from Discord can be removed here.", ephemeral=True)
+    tree.add_command(project)
+
+    @tree.command(name="usage", description="What the Claude workers used")
+    async def usage(i: discord.Interaction):
+        if not await allowed(i):
+            return
+        await i.response.send_message(embed=discord.Embed(title="💸 Claude usage", color=ui.ORANGE, description=bot.usage_text()),
+                                      ephemeral=True)
+
+    @tree.command(name="backuptest", description="Restore the newest backup into a throwaway database and check it")
+    @app_commands.describe(project="Which project")
+    @app_commands.choices(project=choices)
+    async def backuptest(i: discord.Interaction, project: Optional[app_commands.Choice[str]] = None):
+        if not await allowed(i, owner=True):
+            return
+        p = pick(project)
+        if not (p.get("preview") or {}).get("backups_host"):
+            await i.response.send_message(f"No backups configured for {bot.title(p)}.", ephemeral=True)
+            return
+        await i.response.defer(ephemeral=True, thinking=True)
+        res = await bot.backup_test(p, i.user)
+        await i.followup.send("✅ The restore works, details in 📰 feed." if res and res["ok"] else "❌ The restore failed, details in 🚨 alerts.",
+                              ephemeral=True)
+
+    @tree.command(name="errors", description="Errors Forge found in the logs")
+    async def errors(i: discord.Interaction):
+        if not await allowed(i):
+            return
+        es = sorted(bot.errors.values(), key=lambda e: e["last"], reverse=True)[:15]
+        if not es:
+            await i.response.send_message("🟢 No errors seen in the logs so far.", ephemeral=True)
+            return
+        lines = [f"{'🔕' if e.get('muted') else '🐞'} **{ui.first_line(e['title'], 70)}** · {e['container']} · {e['count']}× · "
+                 f"last {ui.ts(e['last'])}" for e in es]
+        await i.response.send_message(embed=discord.Embed(title="🐞 Errors", color=ui.RED, description=ui.lines_capped(lines)), ephemeral=True)
+
+    @tree.command(name="preview", description="Preview status, or stop the running preview")
+    @app_commands.describe(stop="Stop the running preview")
+    async def preview(i: discord.Interaction, stop: bool = False):
+        if not await allowed(i, owner=True):
+            return
+        pv = bot.preview
+        if not pv:
+            await i.response.send_message("No preview is running. Jobs with a pull request get one automatically.", ephemeral=True)
+            return
+        if stop:
+            await i.response.defer(ephemeral=True)
+            await bot.stop_preview(f"Stopped by {i.user.display_name}.")
+            await i.followup.send("⏹️ Preview stopped.", ephemeral=True)
+            return
+        p = bot.by_key.get(pv["key"])
+        v = discord.ui.View()
+        for label, url in bot.preview_links(p, pv["token"]):
+            v.add_item(discord.ui.Button(label=label, url=url, emoji="👀"))
+        await i.response.send_message(f"👀 Preview of job **#{pv['job']}** · <#{pv['thread']}> · until {ui.ts(pv['until'])}",
+                                      view=v, ephemeral=True)
+
     @tree.command(name="help", description="Everything Forge can do")
     async def help_(i: discord.Interaction):
         if not await allowed(i):
@@ -184,6 +259,11 @@ def add_commands(bot):
             "`/ask` question about the code, changes nothing\n`/review` review a pull request\n"
             "Keep writing in the thread (or `/continue`): the same worker carries on\n\n"
             "**Task board**\n`/task` add a task · `/tasks` list all · in #board: *Open* → *Run as job*\n\n"
+            "**Previews**\nEvery job with a pull request gets a private preview site with its own copy of the database · `/preview`\n\n"
+            "**Routines**\n⏰ routines: jobs on a schedule (dependency updates, security review, your own)\n\n"
+            "**Safety net**\n🐞 errors from the logs land in #alerts with *Fix with worker* · smoke check after every deploy · "
+            "*Roll back* in #deploys · weekly backup test · `/errors` · `/backuptest`\n\n"
+            "**Projects**\n`/project new` · `/project remove` · `/usage` what the workers used\n\n"
             "**Info**\n`/status` · `/commits` · `/deploys` · `/jobs`\n\n"
             "**Actions** (owner)\n`/deploy` deploy now · `/logs` container logs and restart"))
         await i.response.send_message(embed=e, ephemeral=True)
