@@ -57,7 +57,7 @@
     "self": true,
     "deploy": {
       "dir": "~/forge",
-      "cmd": "git pull --ff-only && docker compose up -d --build forge worker preview-gate"
+      "cmd": "git pull --ff-only && docker compose up -d --build --no-deps forge worker preview-gate"
     },
     "rules": "Project: this Discord bot (Python, discord.py). Tests: python -m pytest -q. All bot texts in English.",
     "title": "Forge",
