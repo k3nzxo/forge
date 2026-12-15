@@ -76,6 +76,7 @@ services:
       args:
         HOME_DIR: ${HOME}
     restart: unless-stopped
+    init: true                                # reaps finished git/ssh processes
     user: "1000:1000"
     group_add: ["${DOCKER_GID:-982}"]
     environment:
