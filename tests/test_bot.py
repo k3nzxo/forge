@@ -281,3 +281,20 @@ def test_docker_parse_and_logs():
     assert docker.demux(frame(1, b"hello\n") + frame(2, b"oops\n")) == "hello\noops\n"
     assert docker.demux(b"plain tty output\n") == "plain tty output\n"
     assert isinstance(discord.Embed(), discord.Embed)
+
+
+def test_info_cards(tmp_path):
+    async def go():
+        b, PJ, now = filled(tmp_path)
+        b.gh_cache["juiced"] = {"commits": [com("a" * 40, "Fix upload")], "pulls": [{"number": 4, "html_url": "u", "title": "Dark mode"}], "issues": []}
+        texts = {}
+        for ck, _, _, chans in b.layout():
+            for key, *_ in chans:
+                if (ck, key) in fb.panels.OWN_MESSAGE or key == "status":
+                    continue
+                texts[(ck, key)] = str(fb.panels.info(b, ck, key, b.by_key.get(ck)).to_components())
+        assert len(texts) == 10
+        assert "Fix upload" in texts[("juiced", "commits")] and "#4" in texts[("juiced", "github")]
+        assert "no problems" in texts[("hq", "alerts")] and "/job" in texts[("system", "commands")]
+        assert "Multi-POV" in texts[("hq", "deploys")]
+    asyncio.run(go())

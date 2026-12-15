@@ -103,6 +103,7 @@ class Forge(discord.Client):
         self.werkstatt.on_change = self.workshop_changed
         self.pending_panels: Optional[asyncio.Task] = None
         self.background: set = set()
+        self.gh_cache: Dict[str, dict] = {}       # last GitHub lists per project (for the channel cards)
         self.started = False
 
     # ------------------------------------------------------------ basics
@@ -163,6 +164,7 @@ class Forge(discord.Client):
         log.info("ready on %s (%s)", guild.name, guild.id)
         self.werkstatt.start()
         await self.update_panels()
+        await self.update_infos()
         for loop in (self.github_loop, self.deploy_loop, self.monitor_loop, self.details_loop, self.weekly_loop):
             loop.start()
 
@@ -327,6 +329,8 @@ class Forge(discord.Client):
     async def check_github(self, p: dict):
         repo, branch, st = p["repo"], p.get("branch", "main"), self.state.project(p["key"])
         commits = await self.gh.commits(repo, branch, 50)
+        cache = self.gh_cache.setdefault(p["key"], {})
+        cache["commits"] = commits[:8]
         before = st.get("last_commit")
         new, rewritten = events.new_commits(commits, before)
         if commits:
@@ -354,8 +358,11 @@ class Forge(discord.Client):
             e.set_footer(text=" · ".join(sorted({ui.author(c) for c in new})))
             await self.send(self.chan(p, "commits"), embed=e, view=link_view(("View changes", url)))
             await self.feed(f"📝 **{self.title(p)}** · {ui.plural(n, 'commit')} on `{branch}` · {ui.first_line(new[-1]['commit']['message'], 70)}")
-        for what, items, state_of, label in (("prs", await self.gh.pulls(repo), events.pr_state, "PR"),
-                                             ("issues", await self.gh.issues(repo), lambda i: i["state"], "Issue")):
+        pulls, issues = await self.gh.pulls(repo), await self.gh.issues(repo)
+        cache["pulls"] = [x for x in pulls if x.get("state") == "open"][:8]
+        cache["issues"] = [x for x in issues if x.get("state") == "open" and "pull_request" not in x][:8]
+        for what, items, state_of, label in (("prs", pulls, events.pr_state, "PR"),
+                                             ("issues", issues, lambda i: i["state"], "Issue")):
             changes, st[what] = events.item_changes(st.get(what), items, state_of)
             for kind, it in changes:
                 e = discord.Embed(title=f"{label} #{it['number']} {VERB[kind]}: {ui.first_line(it['title'], 200)}",
@@ -901,7 +908,20 @@ class Forge(discord.Client):
             except Exception as e:
                 log.warning("[%s] details: %s", p["key"], e)
         await self.update_panels()
+        await self.update_infos()
         self.state.save()
+
+    async def update_infos(self):
+        """One card at the top of every channel that has no live message of its own: what lands here + current state."""
+        for ck, _, _, chans in self.layout():
+            p = self.by_key.get(ck)
+            for key, *_ in chans:
+                if (ck, key) in panels.OWN_MESSAGE or (p and key == "status"):
+                    continue
+                try:
+                    await self.upsert(self.chan_key(ck, key), f"info:{ck}/{key}", view=panels.info(self, ck, key, p))
+                except Exception:
+                    log.exception("info card %s/%s", ck, key)
 
     async def update_activity(self, p: dict):
         st = self.state.project(p["key"])

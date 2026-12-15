@@ -66,6 +66,107 @@ def dashboard(bot, fname: str) -> dui.LayoutView:
     return v
 
 
+# ------------------------------------------------------------------ channel cards
+OWN_MESSAGE = {("hq", "dashboard"), ("hq", "control"), ("workshop", "board")}
+INFO = {
+    ("hq", "feed"): ("📰", "Feed", "Everything from every project in one line each: commits, pull requests, deploys, incidents. "
+                     "Every Monday at 9:00 the weekly report lands here."),
+    ("hq", "deploys"): ("🚀", "Deploys", "Every deploy live: **🔨 Deploying …** turns into **🚀 is live** with the time it took and "
+                        "what changed. Deploy yourself in ⚡ control or with `/deploy`."),
+    ("hq", "alerts"): ("🚨", "Alerts", "Forge pings you here when a site is down (the message counts up live and turns green when it "
+                       "is back), a container stops, a backup is missing or a disk is almost full."),
+    ("commits",): ("📝", "Commits", "Every push to the main branch, with `+/−` lines per commit and a link to the changes."),
+    ("github",): ("🔀", "Pull requests", "Pull requests and issues: opened, merged, closed. Pull requests of the Claude workers show up here too."),
+    ("workshop", "jobs"): ("🔧", "Jobs", "Every job of a Claude worker gets its own thread here: live plan and steps, then the result "
+                           "or a pull request with **Merge** / **Discard**. Keep writing in a thread and the same worker continues."),
+    ("system", "commands"): ("💬", "Commands", "Type `/` here to use Forge. Everything also works with the buttons in ⚡ control."),
+    ("system", "audit"): ("🧾", "Audit log", "Everything Forge did on your behalf: deploys and restarts with their full output, "
+                          "merges, discards and started jobs."),
+}
+COMMANDS = [("/status", "project status"), ("/commits", "latest commits"), ("/deploys", "recent deploys"), ("/deploy", "deploy now"),
+            ("/logs", "container logs and restart"), ("/job", "let a worker build something"), ("/ask", "question about the code"),
+            ("/review", "review a pull request"), ("/jobs", "all jobs"), ("/continue", "more instructions in a job thread"),
+            ("/task", "add a task to the board"), ("/tasks", "list all tasks"), ("/help", "everything at a glance")]
+
+
+def info(bot, ck: str, key: str, p: Optional[dict]) -> dui.LayoutView:
+    emoji, title, text = INFO.get((ck, key)) or INFO[(key,)]
+    if p:
+        title = f"{title} · {bot.title(p)}"
+    v = dui.LayoutView(timeout=None)
+    c = dui.Container(accent_colour=discord.Colour(ui.GREY if not p else ui.ORANGE))
+    c.add_item(dui.TextDisplay(f"## {emoji} {title}\n{text}"))
+    body = info_body(bot, ck, key, p)
+    if body:
+        c.add_item(dui.Separator())
+        c.add_item(dui.TextDisplay(body[:3500]))
+    c.add_item(dui.TextDisplay(f"-# Kept up to date by Forge · {ui.ts(time.time())}"))
+    v.add_item(c)
+    return v
+
+
+def info_body(bot, ck: str, key: str, p: Optional[dict]) -> str:
+    now = time.time()
+    if key == "commits" and p:
+        cs = (bot.gh_cache.get(p["key"]) or {}).get("commits") or []
+        act = bot.state.project(p["key"]).get("activity") or {}
+        head = f"**Latest commits** · {act.get('today', 0)} today · {act.get('week', 0)} this week"
+        return head + "\n" + ("\n".join(f"{ui.commit_link(p['repo'], c['sha'])} {ui.first_line(c['commit']['message'], 70)} · "
+                                         f"{ui.ts(discord.utils.parse_time(c['commit']['committer']['date']).timestamp())}"
+                                         for c in cs[:6]) or "-# loading …")
+    if key == "github" and p:
+        cache = bot.gh_cache.get(p["key"]) or {}
+        prs, iss = cache.get("pulls") or [], cache.get("issues") or []
+        out = [f"**Open pull requests** · {len(prs)}"] + [f"[#{x['number']}]({x['html_url']}) {ui.first_line(x['title'], 70)}" for x in prs[:6]]
+        if not prs:
+            out.append("-# none")
+        out += [f"**Open issues** · {len(iss)}"] + [f"[#{x['number']}]({x['html_url']}) {ui.first_line(x['title'], 70)}" for x in iss[:6]]
+        if not iss:
+            out.append("-# none")
+        return "\n".join(out)
+    if (ck, key) == ("hq", "deploys"):
+        out = []
+        for q in bot.projects:
+            st = bot.state.project(q["key"])
+            live, hist = st.get("deployed"), st.get("deploys") or []
+            line = f"{q.get('emoji', '◆')} **{bot.title(q)}** · " + (f"live `{live['sha'][:7]}` {ui.ts(live['at'])}" if live else "no deploy seen yet")
+            if hist:
+                line += "\n" + "\n".join(f"-# {'✅' if d.get('ok', True) else '⚠️'} `{d['sha'][:7]}` {ui.first_line(d['msg'], 60)} · "
+                                         f"{ui.ts(d['at'])}" + (f" · {ui.dur(d['took'])}" if d.get("took") else "") for d in hist[:3])
+            out.append(line)
+        return "\n".join(out)
+    if (ck, key) == ("hq", "alerts"):
+        probs = bot.problems()
+        out = ["**Right now:** " + ("🟢 no problems" if not probs else "🔴 " + " · ".join(probs))]
+        for q in bot.projects:
+            incs = [i for i in bot.state.project(q["key"]).get("incidents") or []]
+            if q.get("health"):
+                up = bot.history.uptime(q["key"], now - 7 * 86400)
+                out.append(f"{q.get('emoji', '◆')} **{bot.title(q)}** · " + (f"{up:.2f} % up (7d)" if up is not None else "measuring")
+                           + (f" · last incident {ui.ts(incs[0]['since'])}, {ui.dur(incs[0]['took'])}" if incs else " · no incident yet"))
+        return "\n".join(out)
+    if (ck, key) == ("hq", "feed"):
+        out = []
+        for q in bot.projects:
+            st = bot.state.project(q["key"])
+            act = st.get("activity") or {}
+            deps = [d for d in st.get("deploys") or [] if d["at"] >= now - 7 * 86400]
+            out.append(f"{q.get('emoji', '◆')} **{bot.title(q)}** · {act.get('week', 0)} commits · {ui.plural(len(deps), 'deploy')} this week")
+        return "\n".join(out)
+    if (ck, key) == ("workshop", "jobs"):
+        js = bot.werkstatt.recent(6)
+        head = "**Workshop** · " + bot.workshop_summary()
+        if not js:
+            return head + "\n-# No jobs yet. Start one in ⚡ control (**Job** / **Ask**) or from a task on 📋 board."
+        return head + "\n" + "\n".join(f"{JOB_STATUS.get(j['status'], j['status'])} · **#{j['id']}** <#{j['thread']}>"
+                                        + (f" · [PR #{j['pr']}]({j['pr_url']})" if j.get("pr") else "") for j in js)
+    if (ck, key) == ("system", "commands"):
+        return "\n".join(f"`{c}` {d}" for c, d in COMMANDS)
+    if (ck, key) == ("system", "audit"):
+        return "-# Only actions taken through Forge are logged here. Automatic events go to 📰 feed."
+    return ""
+
+
 # ------------------------------------------------------------------ control panel
 def control(bot) -> dui.LayoutView:
     v = dui.LayoutView(timeout=None)
