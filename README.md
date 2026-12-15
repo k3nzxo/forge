@@ -90,6 +90,9 @@ Server needs `RUNNER_SECRET` in `.env`, a DNS record for the preview host and a 
 | **Offsite backup** | Daily restic backup of the backup folders when `RESTIC_REPOSITORY` and `RESTIC_PASSWORD` (plus the provider keys) are in `.env`. |
 | **Restart loops** | A container that starts 3 times in 10 minutes pings you with its last log lines. |
 | **Budget** | `/budget`: monthly limit for the workers. 80 % warns, 100 % pauses routines and new jobs ask first. |
+| **Chat** | 💡・chat: every message that is not about a project gets its own thread with a worker (questions, texts, research, scripts). Files the worker makes in its folder are attached to the thread. |
+| **Browser for workers** | Projects with `dev` in projects.json: `look up` starts the project inside the worker (own SQLite database with demo data), `look shot` screenshots pages after clicks/typing and prints JS errors. Workers reproduce visual bugs first and post `before-*`/`after-*` screenshots in the thread. |
+| **Token usage** | Jobs count tokens (input + output) instead of dollars; `/budget` sets a monthly limit in million tokens. |
 | **Self-check** | After a preview is up, a throwaway Chromium screenshots the `shots` pages on live and preview (desktop and mobile), posts the comparison and sends problems (HTTP errors, new JavaScript errors) back to the worker once. |
 | **Phone** | DM Forge text, a voice message (needs `GROQ_API_KEY` or `OPENAI_API_KEY`) or screenshots: it asks which project and starts a job, a question or a task. |
 | **Memory** | `/remember`, `!remember`: notes every future worker on that project gets. `/memory` lists and removes them. |

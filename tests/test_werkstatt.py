@@ -205,7 +205,24 @@ def test_general_question_without_repository(tmp_path, monkeypatch):
     assert not os.path.isdir(os.path.join(ws.WORK, "repos", "general"))      # nothing cloned
     cmd = w.command(job, ws.GENERAL)
     rules = cmd[cmd.index("--append-system-prompt") + 1]
-    assert rules == ws.GENERAL_RULES and "Bash" in cmd[cmd.index("--disallowedTools"):]
+    assert rules == ws.GENERAL_RULES and "--disallowedTools" not in cmd       # may make files in its own folder
+    folder = os.path.join(ws.WORK, "jobs", job["id"])
+    with open(os.path.join(folder, "plan.md"), "w") as f:
+        f.write("# plan")
+    os.makedirs(os.path.join(folder, "tmp"))
+    open(os.path.join(folder, "tmp", "scratch.txt"), "w").close()
+    sent = []
+
+    class T:
+        async def send(self, content=None, files=None, **kw):
+            sent.append([f.filename for f in files or []])
+
+    async def thread(j):
+        return T()
+    w.thread = thread
+    asyncio.run(w.post_files(job))
+    asyncio.run(w.post_files(job))                                            # unchanged: not sent twice
+    assert sent == [["plan.md"]]
     asyncio.run(w.cleanup(job))
     assert not os.path.isdir(os.path.join(ws.WORK, "jobs", job["id"]))
 

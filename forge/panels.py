@@ -79,6 +79,9 @@ INFO = {
                        "fills up, or a certificate or domain is about to expire. During quiet hours only outages ping you."),
     ("commits",): ("📝", "Commits", "Every push to the main branch, with `+/−` lines per commit and a link to the changes."),
     ("github",): ("🔀", "Pull requests", "Pull requests and issues: opened, merged, closed. Pull requests of the Claude workers show up here too."),
+    ("workshop", "chat"): ("💡", "Chat", "Write anything here that is not about one of your projects: a question, a text to write, "
+                           "research, a script, a small tool. Every message gets its own thread with a worker, and you keep talking "
+                           "in that thread. Attach screenshots or files, or send a voice message. Files the worker makes are attached."),
     ("workshop", "jobs"): ("🔧", "Jobs", "Every job of a Claude worker gets its own thread here: live plan and steps, then the result "
                            "or a pull request with **Merge** / **Discard**. Keep writing in a thread and the same worker continues."),
     ("system", "commands"): ("💬", "Commands", "Type `/` here to use Forge. Everything also works with the buttons in ⚡ control."),

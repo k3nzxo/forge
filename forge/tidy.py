@@ -195,6 +195,8 @@ class Tidy:
                             pass
                     job["thread_gone"] = True
                     res["deleted"] += 1
+                    if job.get("project") == "general":       # the chat's own folder goes with it
+                        await self.werkstatt.cleanup(job)
                 elif idle > JOB_ARCHIVE_H * 3600 and not th.archived:
                     await th.edit(archived=True)
                     res["archived"] += 1

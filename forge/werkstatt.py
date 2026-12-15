@@ -53,8 +53,13 @@ If the owner attached screenshots, compare yours with theirs."""
 # questions that belong to no project: no repository, the worker may look things up on the web
 GENERAL = {"key": "general", "name": "general", "title": "General", "emoji": "💡", "general": True}
 GENERAL_RULES = """You are the Forge assistant on a server, unattended: nobody can answer questions while you work.
-Answer the owner's general question (not tied to one of their code projects). Use web search when facts may be recent.
-Reply in English, short and clear. Do not create, change or run anything on the server."""
+Help the owner with whatever they ask that is not tied to one of their code projects: answer, research (use web search when facts
+may be recent), write texts, make scripts, small tools, images, spreadsheets. Reply in English, short and clear, unless the owner writes
+in another language. You work in an empty folder of your own (current directory) inside a sandbox without access to the owner's
+servers or projects. Files you create in this folder are attached to the thread for the owner (keep them few, under 20 MB each;
+put scratch work in a subfolder named tmp, which is not attached). A headless Chromium is available through Python Playwright
+(`from playwright.sync_api import sync_playwright`) if you need to look at a website; save screenshots you want to show as PNG here.
+State your assumptions at the end if you had to decide something."""
 # Claude Code start-up notes that are not the reason a run failed
 NOISE = re.compile(r"configuration file not found|backup file exists|restore it by running|\.claude\.json", re.I)
 AUTH_FAIL = re.compile(r"Failed to authenticate|Invalid bearer token|\b401\b.*(auth|token)|OAuth token has expired", re.I)
@@ -226,17 +231,21 @@ class Werkstatt:
 
     # ------------------------------------------------------------ taking jobs
     async def submit(self, kind: str, project: dict, prompt: str, user, pr: Optional[int] = None, task: Optional[int] = None,
-                     after: Optional[str] = None, files: Optional[List[str]] = None) -> dict:
+                     after: Optional[str] = None, files: Optional[List[str]] = None, origin=None) -> dict:
         jid = str(int(self.bot.state.get("job_seq", 0)) + 1)
         self.bot.state.set("job_seq", int(jid))
         emoji, label = KINDS[kind]
         head = f"Review PR #{pr}" if kind == "review" else prompt
         title = f"{emoji} #{jid} · {ui.first_line(head, 80)}"
-        ch = self.bot.chan_key("workshop", "jobs")
-        e = discord.Embed(title=title, color=ui.ORANGE, description=prompt[:3000])
-        e.set_author(name=f"{label} for {project['name'].title()}", icon_url=self.bot.icon_url)
-        e.set_footer(text=f"by {user.display_name}")
-        starter = await ch.send(embed=e)
+        if origin is not None:                 # #chat: the thread hangs on the owner's own message
+            title = f"💡 #{jid} · {ui.first_line(prompt, 80)}"
+            starter = origin
+        else:
+            ch = self.bot.chan_key("workshop", "jobs")
+            e = discord.Embed(title=title, color=ui.ORANGE, description=prompt[:3000])
+            e.set_author(name=f"{label} for {project['name'].title()}", icon_url=self.bot.icon_url)
+            e.set_footer(text=f"by {user.display_name}")
+            starter = await ch.send(embed=e)
         thread = await starter.create_thread(name=title[:95], auto_archive_duration=10080)
         job = {"id": jid, "kind": kind, "project": project["key"], "prompt": prompt, "thread": thread.id, "starter": starter.id,
                "status": "queued", "by": user.id, "created": time.time(), "runs": 0, "cost": 0.0, "pr": None, "review_of": pr,
@@ -467,7 +476,8 @@ class Werkstatt:
         cmd = [*self.claude_cmd, "-p", job["next"], "--output-format", "stream-json", "--verbose",
                "--permission-mode", "bypassPermissions", "--append-system-prompt", rules]
         if job["kind"] != "job":
-            cmd += ["--disallowedTools", "Edit", "Write", "NotebookEdit"] + (["Bash"] if project.get("general") else [])
+            if not project.get("general"):         # general chats may make files in their own folder
+                cmd += ["--disallowedTools", "Edit", "Write", "NotebookEdit"]
         if job.get("session"):
             cmd += ["--resume", job["session"]]
         if os.environ.get("CLAUDE_MODEL"):
@@ -580,8 +590,41 @@ class Werkstatt:
                 e.set_footer(text=f"{ui.dur(time.time() - run.started)} · {ui.plural(len(run.steps), 'step')} · {ui.tok(job.get('tokens', 0))} tokens so far")
             await self.say(job, embed=e, view=view if last and not extra else None, ping=n == 0)
         await self.post_shots(job)
+        if job["project"] == GENERAL["key"]:
+            await self.post_files(job)
         if extra:
             await self.say(job, embed=extra, view=view)
+
+    async def post_files(self, job: dict):
+        """Files a general chat made in its folder: attach new or changed ones (not tmp/, not hidden)."""
+        d = os.path.join(WORK, "jobs", job["id"])
+        seen = job.setdefault("files_sent", {})
+        new = []
+        for dirpath, dirs, names in os.walk(d):
+            dirs[:] = [x for x in dirs if not x.startswith(".") and x not in ("tmp", "node_modules", "__pycache__", ".venv", "venv")]
+            for n in names:
+                p = os.path.join(dirpath, n)
+                rel = os.path.relpath(p, d).replace(os.sep, "/")
+                if n.startswith(".") or rel.startswith("attachments/"):
+                    continue
+                st = os.stat(p)
+                if seen.get(rel) == st.st_mtime or st.st_size > 24 * 1024 * 1024:
+                    continue
+                new.append((rel, p, st.st_mtime))
+        if not new:
+            return
+        new.sort(key=lambda x: x[2])
+        t = await self.thread(job)
+        if t is None:
+            return
+        batch = new[-10:]
+        try:
+            await t.send(f"📎 {ui.plural(len(batch), 'file')}" + (f" (newest 10 of {len(new)})" if len(new) > 10 else ""),
+                         files=[discord.File(p, rel.replace("/", "_")) for rel, p, _ in batch])
+            for rel, _, mt in new:
+                seen[rel] = mt
+        except discord.HTTPException as e:
+            log.warning("posting files: %s", e)
 
     async def post_shots(self, job: dict):
         """Screenshots the worker saved as before-*/after-* (look shot --out ...): post them once, then move them aside."""

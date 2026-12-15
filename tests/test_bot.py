@@ -297,7 +297,7 @@ def test_info_cards(tmp_path):
                 if (ck, key) in fb.panels.OWN_MESSAGE or key == "status":
                     continue
                 texts[(ck, key)] = str(fb.panels.info(b, ck, key, b.by_key.get(ck)).to_components())
-        assert len(texts) == 11
+        assert len(texts) == 12
         assert "Fix upload" in texts[("juiced", "commits")] and "#4" in texts[("juiced", "github")]
         assert "no problems" in texts[("hq", "alerts")] and "/job" in texts[("system", "commands")]
         assert "Multi-POV" in texts[("hq", "deploys")]

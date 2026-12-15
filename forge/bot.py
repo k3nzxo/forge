@@ -43,7 +43,8 @@ HQ = [("dashboard", "📊・dashboard", ["dashboard"], "Everything live at a gla
 PROJECT_CHANNELS = [("commits", "📝・commits", ["commits"], "Every push to the main branch", True),
                     ("github", "🔀・pull-requests", ["github"], "Pull requests and issues", True),
                     ("status", "📈・status", ["server"], "Project status, kept up to date", True)]
-WORKSHOP = [("jobs", "🔧・jobs", ["auftraege", "🛠・jobs"], "Claude workers: one thread per job. Start one in #control or with /job", True),
+WORKSHOP = [("chat", "💡・chat", [], "Anything that is not about a project: just write here, every message gets its own thread", False),
+            ("jobs", "🔧・jobs", ["auftraege", "🛠・jobs"], "Claude workers: one thread per job. Start one in #control or with /job", True),
             ("board", "📋・board", [], "Task board: collect work and hand it to a worker with one click", True),
             ("routines", "⏰・routines", [], "Jobs that run on a schedule: dependency updates, security reviews, your own", True)]
 SYSTEM = [("commands", "💬・commands", ["befehle", "⌨・commands"], "Slash commands · /help shows everything", False),
@@ -1415,6 +1416,22 @@ class Forge(Ops, Extras, Tidy, discord.Client):
                 await after(job)
         await i.response.send_modal(panels.Form(f"{label} · {self.title(p)}", fields, done))
 
+    async def on_chat(self, m: discord.Message):
+        """#chat: every message from the owner becomes a general job (no project) in a thread on that message."""
+        if not self.is_owner(m.author) or m.type not in (discord.MessageType.default, discord.MessageType.reply):
+            return
+        text, files, problem = await self.read_message(m, f"chat-{m.id}")
+        if problem:
+            await self.attempt(m.reply(f"⚠️ {problem}"), "chat problem")
+        if not text and not files:
+            return
+        if self.over_budget():
+            await self.attempt(m.reply(f"🪙 The monthly token limit is used up ({self.budget_text()}). Raise it with `/budget`."), "chat budget")
+            return
+        job = await self.werkstatt.submit("ask", self.by_key["general"], text or "Look at the attached files.", m.author,
+                                          files=files, origin=m)
+        await self.audit(f"💡 {m.author.display_name} started chat **#{job['id']}** · <#{job['thread']}>")
+
     async def start_job(self, i: discord.Interaction, kind: str, p: dict, text: str, pr: Optional[int] = None, task: Optional[dict] = None,
                         after: Optional[str] = None, files: Optional[List[str]] = None, force: bool = False):
         if self.over_budget() and not force:
@@ -1654,7 +1671,13 @@ class Forge(Ops, Extras, Tidy, discord.Client):
                     log.exception("DM")
                     await self.attempt(m.reply("❌ Something went wrong, details are in the Forge log."), "DM error")
             return
-        if not isinstance(m.channel, discord.Thread) or not self.ours(m.guild):
+        if not self.ours(m.guild):
+            return
+        chat = self.chan_key("workshop", "chat")
+        if chat is not None and m.channel.id == chat.id:
+            await self.on_chat(m)
+            return
+        if not isinstance(m.channel, discord.Thread):
             return
         job = self.werkstatt.by_thread(m.channel.id)
         if job is None or not self.is_owner(m.author):
