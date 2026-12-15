@@ -193,6 +193,8 @@ class Ops:
                 continue
             if c["service"] in (p.get("access_log") or []):
                 self.count_visits(p, text)
+            if any(docker.fresh(x) for x in self.containers if x["project"] == c["project"]):
+                continue                         # just (re)started: shutdown and start-up lines are not errors
             for sig, title, block in logscan.scan(text):
                 await self.record_error(p, f"{c['project']}/{c['service']}", sig, title, block)
 

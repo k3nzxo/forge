@@ -251,3 +251,13 @@ def test_snapshot_failure_blocks_deploy(tmp_path):
     asyncio.run(b._stream_action(b.by_key["juiced"], "deploy/juiced", "Deploy juiced", E(), M(), snapshot=True))
     assert calls == ["dump/juiced"]                                    # the deploy itself never ran
     assert M.kw["embed"].title.startswith("❌") and M.kw["view"].children[0].custom_id == "forge:deploynosnap:juiced"
+
+
+def test_restart_noise_is_not_an_error():
+    from forge import logscan, docker as dk
+    text = ('2026-12-15 17:28:25.111 UTC [38] FATAL:  terminating connection due to administrator command\n'
+            'INFO:     1.2.3.4:0 - "POST /api/vods/321/notes HTTP/1.1" 503 Service Unavailable\n'
+            'INFO:     1.2.3.4:0 - "GET /api/x HTTP/1.1" 500 Internal Server Error\n')
+    assert [t for _, t, _ in logscan.scan(text)] == ["HTTP 500 on GET /api/x"]
+    assert dk.fresh({"status": "Up 21 seconds"}) and dk.fresh({"status": "Up About a minute"}) and dk.fresh({"status": "Up 2 minutes"})
+    assert not dk.fresh({"status": "Up 3 minutes"}) and not dk.fresh({"status": "Up 5 weeks (healthy)"})

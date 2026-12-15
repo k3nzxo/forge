@@ -9,7 +9,11 @@ TS = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ")
 ACCESS_5XX = re.compile(r'"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (\S+) HTTP/[\d.]+" (5\d\d)')
 LEVEL = re.compile(r"(^|\s|\[)(ERROR|CRITICAL|FATAL)(\]|:|\s)")
 EXC = re.compile(r"^([A-Za-z_][\w.]*(Error|Exception|Exit|Interrupt|Warning)|[A-Za-z_][\w.]*\.\w+Error)\b")
-IGNORE = re.compile(r"rate limited|PrivilegedIntents|CancelledError|ConnectionResetError: \[Errno 104\]", re.I)
+IGNORE = re.compile(r"rate limited|PrivilegedIntents|CancelledError|ConnectionResetError: \[Errno 104\]"
+                    # Postgres stopping or starting (deploy, reboot): expected, outages come from the health check
+                    r"|terminating connection due to administrator command|the database system is (shutting down|starting up)", re.I)
+# 503 = deliberately unavailable (maintenance mode, a feature not configured); real outages come from the health check
+SKIP_STATUS = {"503"}
 
 
 def normalize(s: str) -> str:
@@ -59,10 +63,10 @@ def scan(text: str) -> List[Tuple[str, str, str]]:
             i = j
             continue
         m = ACCESS_5XX.search(line)
-        if m and not had_tb:
+        if m and not had_tb and m.group(3) not in SKIP_STATUS:
             path = re.sub(r"\?.*$", "", m.group(2))
             out.append((normalize(f"HTTP {m.group(3)} {m.group(1)} {path}"), f"HTTP {m.group(3)} on {m.group(1)} {path}"[:200], line))
-        elif LEVEL.search(line) and not IGNORE.search(line) and "Traceback" not in line:
+        elif not m and LEVEL.search(line) and not IGNORE.search(line) and "Traceback" not in line:
             nxt = lines[i + 1] if i + 1 < len(lines) else ""
             if "Traceback (most recent call last):" in nxt:
                 i += 1

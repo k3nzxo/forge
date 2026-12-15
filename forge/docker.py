@@ -23,6 +23,11 @@ def parse(raw: List[dict]) -> List[dict]:
     return sorted(out, key=lambda x: (x["project"], x["service"]))
 
 
+def fresh(c: dict) -> bool:
+    """Started in the last ~2 minutes: its first lines (and the shutdown lines before) are start-up noise."""
+    return bool(re.match(r"Up (Less than a second|\d+ seconds?|About a minute|[12] minutes?)\b", c.get("status") or ""))
+
+
 def bad(c: dict) -> bool:
     return c["state"] != "running" or c["health"] == "unhealthy"
 
