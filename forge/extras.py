@@ -355,12 +355,14 @@ class Extras:
             else:
                 e, v = await self.do_merge(job, m.author)
                 await ch.send(embed=e, view=v) if v else await ch.send(embed=e)
+                await self.close_thread_later(job)
         elif cmd in ("drop", "discard"):
             if job["status"] in ("merged", "dropped"):
                 await ch.send("This job is already closed.")
             else:
                 await self.do_drop(job, m.author)
                 await ch.send("🗑️ Discarded: PR closed, branch deleted.")
+                await self.close_thread_later(job)
         elif cmd == "stop":
             await ch.send("⏹️ Stopping …" if await self.werkstatt.stop(job) else "It is not running right now.")
         elif cmd == "preview":

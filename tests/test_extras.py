@@ -335,3 +335,18 @@ def test_full_rebuild(tmp_path, monkeypatch):
     asyncio.run(b.rebuild_report())
     asyncio.run(b.rebuild_report())
     assert sent == ["❌ Full rebuild of Forge had a problem"] and not b.state.get("rebuild")
+
+
+def test_follow_up_offered_in_closed_thread(tmp_path):
+    b = make(tmp_path)
+    job = {"id": "5", "project": "juiced", "status": "merged", "thread": 77}
+    b.werkstatt.jobs["5"] = job
+    sent = []
+
+    class T:
+        async def send(self, text=None, view=None):
+            sent.append((text, view))
+    asyncio.run(b.werkstatt.follow(job, "also fix the footer", T()))
+    text, view = sent[0]
+    assert "merged" in text and view.children[0].custom_id == "forge:followup:5"
+    assert job["followup"]["text"] == "also fix the footer" and job["status"] == "merged"

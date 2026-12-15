@@ -1340,6 +1340,14 @@ class Forge(Ops, Extras, Tidy, discord.Client):
             ok, err = await self.rebuild_forge(i.user)
             await i.edit_original_response(content="🔁 Rebuilding Forge completely. It is offline for a minute or two and reports "
                                                    "the result in 🧾 audit." if ok else f"❌ Could not start the rebuild:\n{ui.code(err.splitlines(), 1500)}")
+        elif act == "followup":
+            job = self.werkstatt.jobs.get(args[0])
+            fu = (job or {}).pop("followup", None)
+            if not job or not fu:
+                await i.response.send_message("This was already started.", ephemeral=True)
+                return
+            await self.attempt(i.message.edit(view=None), "follow-up button")
+            await self.start_job(i, "job", self.by_key[job["project"]], fu["text"], files=fu["files"] or None)
         elif act == "budgetgo":
             pend = self.__dict__.setdefault("_budget_pending", {}).pop(args[0], None)
             if pend is None:
@@ -1448,12 +1456,20 @@ class Forge(Ops, Extras, Tidy, discord.Client):
             e, v = await self.do_merge(job, i.user)
             await self.attempt(i.message.edit(view=link_view(("Open PR", job.get("pr_url")))), "merge buttons")
             await i.followup.send(embed=e, view=v) if v else await i.followup.send(embed=e)
+            await self.close_thread_later(job)
         else:
             await i.response.defer()
             await self.do_drop(job, i.user)
             await self.attempt(i.message.edit(view=None), "drop buttons")
             await i.followup.send("🗑️ Discarded: PR closed, branch deleted.")
+            await self.close_thread_later(job)
         self.state.save()
+
+    async def close_thread_later(self, job: dict):
+        """Finished jobs: Discord archives the thread after a day without messages (buttons keep working until then)."""
+        thread = await self.werkstatt.thread(job)
+        if thread is not None:
+            await self.attempt(thread.edit(auto_archive_duration=1440), "thread auto-archive")
 
     async def task_button(self, i: discord.Interaction, act: str, arg: str):
         if act == "add":

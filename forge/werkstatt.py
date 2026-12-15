@@ -267,7 +267,13 @@ class Werkstatt:
             await thread.send("📥 Noted. I'll pick this up as soon as the current run is finished.")
             return
         if job["status"] in ("merged", "dropped"):
-            await thread.send("This job is closed. Start a new one with `/job`.")
+            job["followup"] = {"text": text, "files": files or []}
+            self.bot.state.save()
+            v = discord.ui.View(timeout=None)
+            v.add_item(discord.ui.Button(label="Start a follow-up job with this", emoji="🛠️", style=discord.ButtonStyle.primary,
+                                         custom_id=f"forge:followup:{job['id']}"))
+            await thread.send(f"This job is {'merged' if job['status'] == 'merged' else 'discarded'}, so the worker is done here. "
+                              "The thread closes by itself after a day without messages.", view=v)
             return
         job["next"], job["status"] = text, "queued"
         self.bot.state.save()
