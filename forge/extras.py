@@ -1039,6 +1039,7 @@ class Extras:
                                                      custom_id=f"forge:slowfix:{p['key']}"))
                         await self.send(self.chan(None, "feed"), embed=e, view=v)
 
+        await once("tidy", 4, 30, self.tidy)
         await once("expiry", 7, 5, self.check_expiry)
         await once("offsite", 5, 30, offsite)
         await once("hostinfo", 6, 50, self.host_info)

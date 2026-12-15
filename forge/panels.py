@@ -84,6 +84,10 @@ INFO = {
     ("system", "commands"): ("💬", "Commands", "Type `/` here to use Forge. Everything also works with the buttons in ⚡ control."),
     ("system", "audit"): ("🧾", "Audit log", "Everything Forge did on your behalf: deploys and restarts with their full output, "
                           "merges, discards and started jobs."),
+    ("system", "archive"): ("🗂️", "Archive", "Every night at 4:30 Forge writes yesterday's messages of feed, deploys, alerts, "
+                            "commits, pull requests, audit and commands into one file per channel, posts them here and clears "
+                            "those channels. Live messages stay: these cards, pinned messages, open incidents, the newest deploy "
+                            "and fresh errors. `/tidy` does it right now."),
 }
 COMMANDS = [("/status", "project status"), ("/commits", "latest commits"), ("/deploys", "recent deploys"), ("/deploy", "deploy now"),
             ("/logs", "container logs and restart"), ("/job", "let a worker build something (screenshot, after)"),
@@ -94,7 +98,7 @@ COMMANDS = [("/status", "project status"), ("/commits", "latest commits"), ("/de
             ("/snapshots", "list and restore database snapshots"), ("/backuptest", "check that the newest backup restores"),
             ("/server", "OS updates, certificates, domains, storage"), ("/lighthouse", "PageSpeed scores"),
             ("/visitors", "page views without cookies"), ("/slowqueries", "slowest database queries"), ("/report", "monthly report image"),
-            ("/quiet", "quiet hours at night"), ("/usage", "what the workers used"), ("/project new", "add a project"),
+            ("/quiet", "quiet hours at night"), ("/tidy", "archive and clear the channels now"), ("/usage", "what the workers used"), ("/project new", "add a project"),
             ("/help", "everything at a glance")]
 
 

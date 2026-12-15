@@ -335,6 +335,15 @@ def add_commands(bot):
             e.add_field(name="Certificates, domains, storage", value="\n".join(exp)[:1024], inline=False)
         await i.followup.send(embed=e, ephemeral=True)
 
+    @tree.command(name="tidy", description="Archive the busy channels into log files and clear them now")
+    async def tidy(i: discord.Interaction):
+        if not await allowed(i, owner=True):
+            return
+        await i.response.defer(ephemeral=True, thinking=True)
+        counts = await bot.tidy(cutoff=time.time(), by=i.user)
+        await i.followup.send(("🗂️ Archived and cleared: " + ", ".join(f"{k} ({n})" for k, n in counts.items())
+                               if counts else "🗂️ Nothing to clear."), ephemeral=True)
+
     @tree.command(name="offsite", description="Copy the backups to the offsite storage now")
     @app_commands.describe(project="Which project (default: all with backups)")
     @app_commands.choices(project=all_choices)

@@ -27,6 +27,7 @@ from .history import History
 from .metrics import Host
 from .state import State
 from .ops import PREVIEW_HOURS
+from .tidy import Tidy
 from .werkstatt import KINDS, Werkstatt
 
 log = logging.getLogger("forge")
@@ -46,7 +47,8 @@ WORKSHOP = [("jobs", "🔧・jobs", ["auftraege", "🛠・jobs"], "Claude worker
             ("board", "📋・board", [], "Task board: collect work and hand it to a worker with one click", True),
             ("routines", "⏰・routines", [], "Jobs that run on a schedule: dependency updates, security reviews, your own", True)]
 SYSTEM = [("commands", "💬・commands", ["befehle", "⌨・commands"], "Slash commands · /help shows everything", False),
-          ("audit", "🧾・audit", [], "Everything Forge did on your behalf, with full output", True)]
+          ("audit", "🧾・audit", [], "Everything Forge did on your behalf, with full output", True),
+          ("archive", "🗂・archive", [], "Every night: yesterday's messages of the busy channels as one log file per channel", True)]
 DEPLOY_TIMEOUT = 900     # a deploy taking longer than this counts as stuck (s)
 DEPLOY_NO_RESTART = 240  # no container rebuilt, site is up: report as done after this long
 BACKUP_MAX_H = 27
@@ -76,7 +78,7 @@ def site_name(p: dict) -> str:
     return (p.get("site") or p.get("health") or p.get("title") or p["name"]).replace("https://", "").rstrip("/")
 
 
-class Forge(Ops, Extras, discord.Client):
+class Forge(Ops, Extras, Tidy, discord.Client):
     def __init__(self, projects: List[dict], state: State, history: History, gh_token: str, guild_name: str,
                  guild_id: Optional[int], message_content: bool = True):
         intents = discord.Intents.none()

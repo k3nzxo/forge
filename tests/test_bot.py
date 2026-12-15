@@ -273,7 +273,7 @@ def test_commands_registered(tmp_path):
     from forge.commands import add_commands
     add_commands(b)
     cmds = {c.name: c for c in b.tree.get_commands()}
-    assert set(cmds) == {"status", "commits", "deploys", "deploy", "logs", "job", "ask", "review", "jobs", "continue", "task", "tasks", "help", "project", "usage", "backuptest", "errors", "preview", "budget", "quiet", "remember", "memory", "server", "snapshot", "snapshots", "slowqueries", "visitors", "lighthouse", "report", "offsite"}
+    assert set(cmds) == {"status", "commits", "deploys", "deploy", "logs", "job", "ask", "review", "jobs", "continue", "task", "tasks", "help", "project", "usage", "backuptest", "errors", "preview", "budget", "quiet", "remember", "memory", "server", "snapshot", "snapshots", "slowqueries", "visitors", "lighthouse", "report", "offsite", "tidy"}
     assert [p.name for p in cmds["job"].parameters] == ["task", "project", "screenshot", "after"]
 
 
@@ -297,7 +297,7 @@ def test_info_cards(tmp_path):
                 if (ck, key) in fb.panels.OWN_MESSAGE or key == "status":
                     continue
                 texts[(ck, key)] = str(fb.panels.info(b, ck, key, b.by_key.get(ck)).to_components())
-        assert len(texts) == 10
+        assert len(texts) == 11
         assert "Fix upload" in texts[("juiced", "commits")] and "#4" in texts[("juiced", "github")]
         assert "no problems" in texts[("hq", "alerts")] and "/job" in texts[("system", "commands")]
         assert "Multi-POV" in texts[("hq", "deploys")]
