@@ -351,8 +351,10 @@ def add_commands(bot):
             return
         await i.response.defer(ephemeral=True, thinking=True)
         counts = await bot.tidy(cutoff=time.time(), by=i.user)
-        await i.followup.send(("🗂️ Archived and cleared: " + ", ".join(f"{k} ({n})" for k, n in counts.items())
-                               if counts else "🗂️ Nothing to clear."), ephemeral=True)
+        jobs = await bot.tidy_jobs()
+        parts = [", ".join(f"{k} ({n})" for k, n in counts.items())] if counts else []
+        parts += [f"{n} job {'thread' if n == 1 else 'threads'} {what}" for what, n in jobs.items() if n]
+        await i.followup.send("🗂️ " + (" · ".join(parts) if parts else "Nothing to clear."), ephemeral=True)
 
     @tree.command(name="offsite", description="Copy the backups to the offsite storage now")
     @app_commands.describe(project="Which project (default: all with backups)")

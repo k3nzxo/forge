@@ -34,8 +34,8 @@ class Chan:
     async def delete_messages(self, ms):
         self.deleted += [m.id for m in ms]
 
-    async def send(self, embed=None, files=None):
-        self.sent.append((embed, [f.filename for f in files or []]))
+    async def send(self, embed=None, files=None, file=None):
+        self.sent.append((embed, [f.filename for f in (files or ([file] if file else []))]))
 
 
 class Bot(Tidy):
@@ -83,3 +83,47 @@ def test_prune_logs(tmp_path):
         (tmp_path / d / "feed.md").write_text("x")
     Tidy.prune_logs(str(tmp_path))
     assert os.listdir(tmp_path) == ["2099-01-01"]
+
+
+def test_job_threads_archived_then_deleted(tmp_path):
+    import discord
+    from forge import tidy as td
+    now = time.time()
+
+    def snow(t):                                   # Discord id for a point in time
+        return int((t * 1000 - 1420070400000)) << 22
+
+    class Th(discord.Thread):
+        def __init__(self, tid, last, archived=False):
+            self.id, self.last_message_id, self.archived, self.name = tid, snow(last), archived, f"t{tid}"
+            self.deleted = False
+
+        async def edit(self, archived=None):
+            self.archived = archived
+
+        async def delete(self):
+            self.deleted = True
+
+        def history(self, limit=None, oldest_first=True):
+            async def gen():
+                yield msg(1, now - 40 * 86400, "plan: fix footer")
+            return gen()
+
+    threads = {1: Th(1, now - 2 * 86400), 2: Th(2, now - 40 * 86400, archived=True), 3: Th(3, now - 5 * 86400), 4: Th(4, now - 3600)}
+    b = Bot(str(tmp_path))
+    b.werkstatt = NS(jobs={
+        "1": {"id": "1", "status": "merged", "thread": 1, "project": "juiced", "prompt": "a"},
+        "2": {"id": "2", "status": "answered", "thread": 2, "project": "juiced", "prompt": "b"},
+        "3": {"id": "3", "status": "done", "thread": 3, "project": "juiced", "prompt": "open PR"},
+        "4": {"id": "4", "status": "dropped", "thread": 4, "project": "juiced", "prompt": "d"}})
+    b.get_channel = lambda tid: threads.get(tid)
+    b.by_key = {"juiced": b.projects[0]}
+    res = asyncio.run(b.tidy_jobs(now))
+    assert res == {"archived": 1, "deleted": 1}
+    assert threads[1].archived and not threads[1].deleted                      # finished a day ago: archived
+    assert threads[2].deleted and b.werkstatt.jobs["2"]["thread_gone"]          # 40 days: deleted, log kept
+    assert not threads[3].archived                                             # open pull request: untouched
+    assert not threads[4].archived                                             # finished an hour ago: not yet
+    assert os.path.exists(os.path.join(tmp_path, "logs", "jobs", "job-2.md"))
+    assert b.chans[("system", "archive")].sent[-1][1] == ["job-2.md"]
+    assert td.JOB_DELETE_DAYS == 30

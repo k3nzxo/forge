@@ -87,7 +87,8 @@ INFO = {
     ("system", "archive"): ("🗂️", "Archive", "Every night at 4:30 Forge writes yesterday's messages of feed, deploys, alerts, "
                             "commits, pull requests, audit and commands into one file per channel, posts them here and clears "
                             "those channels. Live messages stay: these cards, pinned messages, open incidents, the newest deploy "
-                            "and fresh errors. `/tidy` does it right now."),
+                            "and fresh errors. Job threads: archived a day after they are finished, deleted after 30 days (the whole "
+                            "thread lands here as a file first). Open pull requests are never touched. `/tidy` does it right now."),
 }
 COMMANDS = [("/status", "project status"), ("/commits", "latest commits"), ("/deploys", "recent deploys"), ("/deploy", "deploy now"),
             ("/logs", "container logs and restart"), ("/job", "let a worker build something (screenshot, after)"),

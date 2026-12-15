@@ -103,6 +103,6 @@ Server needs `RUNNER_SECRET` in `.env`, a DNS record for the preview host and a 
 | **Monthly report** | On the 1st in #feed as an image, `/report` any time. |
 | **Quiet hours** | `/quiet`: 23–8 by default, only outages, stuck deploys and restart loops ping. |
 | **Full rebuild** | `/rebuild`: rebuilds all of Forge, the deployer included, from Discord. A throwaway helper container does it (the deployer cannot replace itself), Forge reports the result in #audit when it is back. The 🚀 Deploy button of Forge only rebuilds bot, worker and status page. |
-| **Archive** | Every night at 4:30 yesterday's messages of the busy channels become one log file per channel in #archive (and `data/logs`), then the channels are cleared. `/tidy` does it now. |
+| **Archive** | Every night at 4:30 yesterday's messages of the busy channels become one log file per channel in #archive (and `data/logs`), then the channels are cleared. `/tidy` does it now. Finished job threads are archived after a day without messages and deleted after 30 days; the whole thread goes to #archive and `data/logs/jobs` first. Open pull requests are never touched. |
 | **General questions** | `/ask` with *General* or the *General question* button in DMs: answered without a repository, web search allowed. |
 | **Watch-only projects** | Projects without `repo` (kenzxo.dev) get status, uptime, containers, errors and backups, but no workshop. |

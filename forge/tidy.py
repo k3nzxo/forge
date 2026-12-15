@@ -20,6 +20,9 @@ log = logging.getLogger("forge")
 TZ = ZoneInfo("Europe/Berlin")
 BULK_AGE = 13 * 86400          # Discord deletes messages in bulk only up to 14 days
 KEEP_DAYS = 180                # log files on the server
+JOB_ARCHIVE_H = 24             # finished job threads: archived after this long without a message
+JOB_DELETE_DAYS = 30           # ... and deleted (log file kept) after this long
+FINISHED = ("merged", "dropped", "answered", "failed", "stopped")
 
 
 def strip_md(s: str) -> str:
@@ -138,6 +141,68 @@ class Tidy:
             await self.post_archive(day, first, files, counts, by)
         self.prune_logs(root)
         return counts
+
+    async def job_thread(self, job: dict):
+        """The thread of a job without opening it again (werkstatt.thread() unarchives)."""
+        ch = self.get_channel(job["thread"])
+        if ch is None:
+            try:
+                ch = await self.fetch_channel(job["thread"])
+            except discord.NotFound:
+                return False                   # gone (deleted by hand)
+            except discord.HTTPException:
+                return None
+        return ch if isinstance(ch, discord.Thread) else None
+
+    async def tidy_jobs(self, now: Optional[float] = None) -> Dict[str, int]:
+        """Finished jobs: archive the thread after a day without messages, delete it after 30 days. Before deleting,
+        the whole thread goes as a log file into #archive and data/logs/jobs. Open pull requests are never touched."""
+        now = now or time.time()
+        res = {"archived": 0, "deleted": 0}
+        root = os.path.join(os.path.dirname(self.state.path) or ".", "logs", "jobs")
+        for job in sorted(self.werkstatt.jobs.values(), key=lambda j: int(j["id"])):
+            if job.get("status") not in FINISHED or job.get("thread_gone") or not job.get("thread"):
+                continue
+            th = await self.job_thread(job)
+            if th is False:
+                job["thread_gone"] = True
+                continue
+            if th is None:
+                continue
+            last = discord.utils.snowflake_time(th.last_message_id or th.id).timestamp()
+            idle = now - last
+            try:
+                if idle > JOB_DELETE_DAYS * 86400:
+                    msgs = [m async for m in th.history(limit=None, oldest_first=True)]
+                    p = self.by_key.get(job["project"]) or {"key": job["project"], "name": job["project"]}
+                    text = build_log(f"job #{job['id']} · {th.name} · {self.title(p)}", msgs)
+                    os.makedirs(root, exist_ok=True)
+                    with open(os.path.join(root, f"job-{job['id']}.md"), "w", encoding="utf-8") as f:
+                        f.write(text)
+                    arch = self.chan_key("system", "archive")
+                    if arch is not None:
+                        e = discord.Embed(title=f"🗂️ Job #{job['id']} · {ui.first_line(job.get('prompt'), 80)}", color=ui.GREY,
+                                          description=f"{self.title(p)} · {job['status']} · {ui.plural(len(msgs), 'message')}"
+                                                      + (f" · [PR #{job['pr']}]({job['pr_url']})" if job.get("pr_url") else ""))
+                        e.set_footer(text=f"thread deleted after {JOB_DELETE_DAYS} days without messages · also in data/logs/jobs")
+                        await arch.send(embed=e, file=discord.File(io.BytesIO(text.encode("utf-8")), f"job-{job['id']}.md"))
+                    await th.delete()
+                    starter = self.chan_key("workshop", "jobs")
+                    if starter is not None and job.get("starter"):
+                        try:
+                            await (await starter.fetch_message(job["starter"])).delete()
+                        except discord.HTTPException:
+                            pass
+                    job["thread_gone"] = True
+                    res["deleted"] += 1
+                elif idle > JOB_ARCHIVE_H * 3600 and not th.archived:
+                    await th.edit(archived=True)
+                    res["archived"] += 1
+            except discord.HTTPException as ex:
+                log.warning("tidy: job #%s thread: %s", job["id"], ex)
+        if any(res.values()):
+            self.state.save()
+        return res
 
     @staticmethod
     def prune_logs(root: str):
