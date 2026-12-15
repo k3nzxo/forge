@@ -287,3 +287,51 @@ def test_offsite_waits_while_deployer_is_busy(monkeypatch):
     monkeypatch.setattr(extras.asyncio, "sleep", fast)
     res = aio.run(B().offsite_backup({"key": "juiced"}))
     assert res["ok"] and len(calls) == 3
+
+
+def test_full_rebuild(tmp_path, monkeypatch):
+    forge_dir = tmp_path / "forge"
+    (forge_dir / "data").mkdir(parents=True)
+    (forge_dir / "data" / "rebuild.log").write_text("old")
+    monkeypatch.setattr(deployer, "FORGE_DIR", str(forge_dir))
+    monkeypatch.setattr(deployer, "SECRET", "s")
+    seen = {}
+
+    async def fake_stream(req, *cmd, **kw):
+        seen["cmd"] = cmd
+        return deployer.web.Response(text="abc123\n__EXIT__ 0\n")
+
+    async def fake_image():
+        return "forge-deployer"
+    monkeypatch.setattr(deployer, "stream", fake_stream)
+    monkeypatch.setattr(deployer, "own_image", fake_image)
+
+    async def go():
+        async with TestClient(TestServer(deployer.app())) as c:
+            assert (await c.post("/rebuild")).status == 403
+            assert (await c.post("/rebuild", headers={"X-Forge-Secret": "s"})).status == 200
+    asyncio.run(go())
+    cmd = seen["cmd"]
+    assert cmd[:4] == ("docker", "run", "-d", "--rm") and "forge-deployer" in cmd and "--no-deps" not in cmd[-1]
+    assert "docker compose up -d --remove-orphans" in cmd[-1] and "__EXIT__" in cmd[-1]
+    assert not (forge_dir / "data" / "rebuild.log").exists()           # old result removed
+
+    # Forge is back: report once
+    b = make(tmp_path)
+    b.state.set("rebuild", {"at": time.time(), "by": "kenzxo"})
+    sent = []
+
+    async def audit(text, embed=None):
+        sent.append(embed.title)
+
+    async def alert(embed, **kw):
+        sent.append(embed.title)
+    b.audit, b.alert, b.docker_api = audit, alert, ""
+    log = os.path.join(os.path.dirname(b.state.path), "rebuild.log")
+    asyncio.run(b.rebuild_report())
+    assert sent == []                                                 # helper still running
+    with open(log, "w") as f:
+        f.write("started\nContainer forge-forge-1 Started\n__EXIT__ 1\n")
+    asyncio.run(b.rebuild_report())
+    asyncio.run(b.rebuild_report())
+    assert sent == ["❌ Full rebuild of Forge had a problem"] and not b.state.get("rebuild")

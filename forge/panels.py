@@ -98,7 +98,7 @@ COMMANDS = [("/status", "project status"), ("/commits", "latest commits"), ("/de
             ("/snapshots", "list and restore database snapshots"), ("/backuptest", "check that the newest backup restores"),
             ("/server", "OS updates, certificates, domains, storage"), ("/lighthouse", "PageSpeed scores"),
             ("/visitors", "page views without cookies"), ("/slowqueries", "slowest database queries"), ("/report", "monthly report image"),
-            ("/quiet", "quiet hours at night"), ("/tidy", "archive and clear the channels now"), ("/usage", "what the workers used"), ("/project new", "add a project"),
+            ("/quiet", "quiet hours at night"), ("/tidy", "archive and clear the channels now"), ("/rebuild", "rebuild all of Forge"), ("/usage", "what the workers used"), ("/project new", "add a project"),
             ("/help", "everything at a glance")]
 
 

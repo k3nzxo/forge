@@ -273,7 +273,7 @@ def test_commands_registered(tmp_path):
     from forge.commands import add_commands
     add_commands(b)
     cmds = {c.name: c for c in b.tree.get_commands()}
-    assert set(cmds) == {"status", "commits", "deploys", "deploy", "logs", "job", "ask", "review", "jobs", "continue", "task", "tasks", "help", "project", "usage", "backuptest", "errors", "preview", "budget", "quiet", "remember", "memory", "server", "snapshot", "snapshots", "slowqueries", "visitors", "lighthouse", "report", "offsite", "tidy"}
+    assert set(cmds) == {"status", "commits", "deploys", "deploy", "logs", "job", "ask", "review", "jobs", "continue", "task", "tasks", "help", "project", "usage", "backuptest", "errors", "preview", "budget", "quiet", "remember", "memory", "server", "snapshot", "snapshots", "slowqueries", "visitors", "lighthouse", "report", "offsite", "tidy", "rebuild"}
     assert [p.name for p in cmds["job"].parameters] == ["task", "project", "screenshot", "after"]
 
 

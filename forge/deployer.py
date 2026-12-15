@@ -307,6 +307,42 @@ async def slowq(req: web.Request, p: dict):
     return web.json_response({"rows": rows})
 
 
+REBUILD_NAME = "forge-rebuild"
+REBUILD_SCRIPT = """sleep 5
+cd "$FORGE_DIR" || exit 1
+{ echo "started $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  git pull --ff-only && docker compose build && docker compose up -d --remove-orphans
+  echo "__EXIT__ $?"
+} > data/rebuild.log 2>&1"""
+
+
+async def own_image() -> str:
+    proc = await asyncio.create_subprocess_exec("docker", "inspect", "-f", "{{.Config.Image}}", os.environ.get("HOSTNAME", ""),
+                                                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    out, _ = await proc.communicate()
+    return out.decode().strip() or "forge-deployer"
+
+
+async def rebuild(req: web.Request) -> web.StreamResponse:
+    """Rebuild all of Forge, the deployer included. The deployer cannot replace itself while it runs the command, so a
+    throwaway helper container (same image) does it: it outlives the deployer's restart and removes itself afterwards.
+    The result lands in data/rebuild.log, Forge reports it when it is back."""
+    if not authorized(req):
+        return web.Response(status=403, text="forbidden")
+    home = os.environ.get("HOME", "")
+    uid, gid = getattr(os, "getuid", lambda: 1000)(), getattr(os, "getgid", lambda: 1000)()
+    docker_gid = str(next((g for g in getattr(os, "getgroups", lambda: [])() if g != gid), gid))
+    cmd = ["docker", "run", "-d", "--rm", "--name", REBUILD_NAME, "--memory", "1g", "--user", f"{uid}:{gid}",
+           "--group-add", docker_gid, "-e", f"HOME={home}", "-e", f"FORGE_DIR={FORGE_DIR}", "-e", f"PWD={FORGE_DIR}",
+           "-v", "/var/run/docker.sock:/var/run/docker.sock", "-v", f"{home}:{home}", "-w", FORGE_DIR,
+           "--entrypoint", "sh", await own_image(), "-c", REBUILD_SCRIPT]
+    try:
+        os.remove(os.path.join(FORGE_DIR, "data", "rebuild.log"))
+    except OSError:
+        pass
+    return await locked(req, lambda: stream(req, *cmd, cwd=FORGE_DIR))
+
+
 async def health(_req: web.Request) -> web.Response:
     return web.json_response({"ok": True, "projects": sorted(projects()), "busy": LOCK.locked()})
 
@@ -326,6 +362,7 @@ def app() -> web.Application:
     a.router.add_post("/shots/{key}", guard(shots))
     a.router.add_get("/slowq/{key}", guard(slowq))
     a.router.add_get("/hostinfo", hostinfo)
+    a.router.add_post("/rebuild", rebuild)
     a.router.add_get("/health", health)
     return a
 

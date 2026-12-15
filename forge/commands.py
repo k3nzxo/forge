@@ -336,6 +336,15 @@ def add_commands(bot):
             e.add_field(name="Certificates, domains, storage", value="\n".join(exp)[:1024], inline=False)
         await i.followup.send(embed=e, ephemeral=True)
 
+    @tree.command(name="rebuild", description="Rebuild all of Forge, the deployer included (after changes to the deployer)")
+    async def rebuild(i: discord.Interaction):
+        if not await allowed(i, owner=True):
+            return
+        await i.response.send_message(
+            "Rebuild **all of Forge**, the deployer included? Forge is offline for a minute or two and reports the result in 🧾 audit. "
+            "For normal updates the 🚀 Deploy button of Forge is enough.", ephemeral=True,
+            view=panels.confirm("Rebuild Forge completely", "forge:rebuildgo", "🔁", style=discord.ButtonStyle.primary))
+
     @tree.command(name="tidy", description="Archive the busy channels into log files and clear them now")
     async def tidy(i: discord.Interaction):
         if not await allowed(i, owner=True):

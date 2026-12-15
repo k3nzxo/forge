@@ -643,6 +643,48 @@ class Extras:
                 title="☁️ Offsite backup done", color=ui.GREEN, description=ui.code(out[-8:], 1800)))
         return res
 
+    # ------------------------------------------------------------ full rebuild of Forge
+    async def rebuild_forge(self, by) -> Tuple[bool, str]:
+        code, out = await self.deployer_call("POST", "rebuild", timeout=60)
+        if code != 0:
+            return False, "\n".join(out[-6:]) or "no answer from the deployer"
+        self.state.set("rebuild", {"at": time.time(), "by": getattr(by, "display_name", "")})
+        self.state.save()
+        await self.audit(f"🔁 {getattr(by, 'display_name', 'Someone')} started a full rebuild of Forge. "
+                         "Forge is offline for a minute or two and reports here when it is back.")
+        return True, ""
+
+    async def rebuild_report(self):
+        """After a full rebuild: post the result once (data/rebuild.log, written by the helper container)."""
+        pend = self.state.get("rebuild")
+        if not pend:
+            return
+        path = os.path.join(os.path.dirname(self.state.path) or ".", "rebuild.log")
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                lines = [x.rstrip() for x in f if x.strip()]
+        except OSError:
+            lines = []
+        done = next((x for x in lines if x.startswith("__EXIT__")), None)
+        if done is None and time.time() - pend["at"] < 1800:
+            return                                   # still running (or not started yet)
+        self.state.data.pop("rebuild", None)
+        self.state.save()
+        code = int(done.split()[1]) if done else None
+        cs = (await docker.containers(self.session, self.docker_api) if self.docker_api else None) or []
+        mine = [c for c in cs if c["project"] == "forge"]
+        down = [f"{c['service']} ({c['state']})" for c in mine if docker.bad(c)]
+        ok = code == 0 and not down
+        log_tail = [x for x in lines if not x.startswith("__EXIT__")][-12:]
+        e = discord.Embed(title="🔁 Forge rebuilt" if ok else "❌ Full rebuild of Forge had a problem", color=ui.GREEN if ok else ui.RED,
+                          description=ui.code(log_tail or ["(no output: the helper did not run)"], 1500))
+        e.add_field(name="Containers", value=", ".join(f"{'🟢' if not docker.bad(c) else '🔴'} {c['service']}" for c in mine) or "unknown",
+                    inline=False)
+        if ok:
+            await self.audit(None, embed=e)
+        else:
+            await self.alert(e, ping=True)
+
     # ------------------------------------------------------------ restart loops
     async def watch_restarts(self):
         if self.containers is None or not self.docker_api:
@@ -1002,6 +1044,7 @@ class Extras:
 
     # ------------------------------------------------------------ daily jobs (called every minute)
     async def daily(self):
+        await self.rebuild_report()
         now = datetime.now(TZ)
         day = now.strftime("%Y-%m-%d")
         done = self.state.data.setdefault("daily_done", {})

@@ -1335,6 +1335,11 @@ class Forge(Ops, Extras, Tidy, discord.Client):
                 await i.response.send_message("No query statistics right now.", ephemeral=True)
                 return
             await self.open_job_form(i, "job", p, prefill=job_text)
+        elif act == "rebuildgo":
+            await i.response.edit_message(content="🔁 Starting the full rebuild …", view=None)
+            ok, err = await self.rebuild_forge(i.user)
+            await i.edit_original_response(content="🔁 Rebuilding Forge completely. It is offline for a minute or two and reports "
+                                                   "the result in 🧾 audit." if ok else f"❌ Could not start the rebuild:\n{ui.code(err.splitlines(), 1500)}")
         elif act == "budgetgo":
             pend = self.__dict__.setdefault("_budget_pending", {}).pop(args[0], None)
             if pend is None:
