@@ -285,21 +285,53 @@ class Ops:
         self.state.save()
         e.title, e.color = f"👀 Preview of job #{job['id']} is ready", ui.GREEN
         e.description = (f"**{p['preview']['host']}** · own copy of the database from the newest backup, no emails, Discord or "
-                         f"uploads to the outside.\nThe links only work for you and expire {ui.ts(until)}.")
+                         f"uploads to the outside.\nThe secret links went to you by DM, *Get my links* shows them again "
+                         f"(only to you). They expire {ui.ts(until)}.")
         v = discord.ui.View(timeout=None)
-        for label, url in self.preview_links(p, token):
-            v.add_item(discord.ui.Button(label=label, url=url, emoji="👀"))
+        v.add_item(discord.ui.Button(label="Get my links", emoji="🔑", style=discord.ButtonStyle.primary,
+                                     custom_id=f"forge:previewlinks:{job['id']}"))
         v.add_item(discord.ui.Button(label="Stop preview", emoji="⏹️", custom_id=f"forge:previewstop:{job['id']}"))
         if msg:
             await self.attempt(msg.edit(embed=e, view=v), "preview ready")
-        await self.werkstatt.say(job, content="👀 Preview is ready.", ping=True)
+        await self.dm_preview_links()
+        await self.werkstatt.say(job, content="👀 Preview is ready, the links are in your DMs.", ping=True)
         self.schedule_panels()
+
+    def links_view(self) -> Optional[discord.ui.View]:
+        pv = self.preview
+        p = self.by_key.get(pv.get("key", "")) if pv else None
+        if not p:
+            return None
+        v = discord.ui.View(timeout=None)
+        for label, url in self.preview_links(p, pv["token"]):
+            v.add_item(discord.ui.Button(label=label, url=url, emoji="👀"))
+        return v
+
+    async def dm_preview_links(self):
+        """The secret links only ever go to the owner: by DM, or as an answer only they can see."""
+        owner, pv, v = await self.owner_member(), self.preview, self.links_view()
+        if owner is None or v is None:
+            return
+        try:
+            m = await owner.send(f"👀 Preview of job **#{pv['job']}** · <#{pv['thread']}> · valid until {ui.ts(pv['until'])}. "
+                                 "Do not share these links: whoever opens one is in.", view=v)
+            pv["dm"] = [m.channel.id, m.id]
+            self.state.save()
+        except discord.HTTPException:
+            log.info("could not DM the preview links (DMs closed?)")
 
     async def stop_preview(self, why: str = ""):
         pv = self.preview
         if not pv:
             return
         p = self.by_key.get(pv["key"])
+        if pv.get("dm"):
+            try:
+                dm = await self.fetch_channel(pv["dm"][0])
+                await dm.get_partial_message(pv["dm"][1]).edit(content=f"⏹️ Preview of job **#{pv['job']}** stopped, the links no longer work.",
+                                                               view=None)
+            except (discord.HTTPException, AttributeError):
+                pass
         self.state.data.pop("preview", None)
         self.write_gate({})
         self.state.save()

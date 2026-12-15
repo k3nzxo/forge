@@ -34,6 +34,8 @@ def page(title: str, text: str, status: int = 200) -> web.Response:
 
 
 async def handle(req: web.Request) -> web.StreamResponse:
+    if req.path == "/robots.txt":
+        return web.Response(text="User-agent: *\nDisallow: /\n")
     st = current()
     if req.path == "/__forge":
         if not st or not hmac.compare_digest(req.query.get("t", ""), st["token"]):
@@ -42,10 +44,8 @@ async def handle(req: web.Request) -> web.StreamResponse:
         resp = web.HTTPFound(nxt if nxt.startswith("/") and not nxt.startswith("//") else "/")
         resp.set_cookie(COOKIE, st["token"], httponly=True, secure=True, samesite="Lax", max_age=12 * 3600)
         return resp
-    if not st:
-        return page("No preview running", "Start one from a job in Discord.", 404)
-    if not hmac.compare_digest(req.cookies.get(COOKIE, ""), st["token"]):
-        return page("Not found", "", 404)
+    if not st or not hmac.compare_digest(req.cookies.get(COOKIE, ""), st["token"]):
+        return page("Not found", "", 404)            # the same for everyone: nothing tells whether a preview is running
     url = st["upstream"].rstrip("/") + req.rel_url.path_qs
     headers = {k: v for k, v in req.headers.items() if k.lower() not in HOP}
     headers["X-Forwarded-Proto"] = "https"
@@ -63,6 +63,14 @@ async def handle(req: web.Request) -> web.StreamResponse:
         return page("Preview is starting", "The preview is still being built or restarted. Try again in a minute.", 502)
 
 
+async def private(req: web.Request, resp: web.StreamResponse):
+    """Never indexed, never cached by proxies, the token never leaks through the Referer header."""
+    resp.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    if req.path == "/__forge" or resp.status >= 400:
+        resp.headers["Cache-Control"] = "no-store"
+
+
 async def session(a: web.Application):
     a["session"] = aiohttp.ClientSession(auto_decompress=False)
     yield
@@ -72,6 +80,7 @@ async def session(a: web.Application):
 def app() -> web.Application:
     a = web.Application(client_max_size=1024 ** 3)
     a.cleanup_ctx.append(session)
+    a.on_response_prepare.append(private)
     a.router.add_route("*", "/{tail:.*}", handle)
     return a
 

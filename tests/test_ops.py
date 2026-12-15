@@ -113,7 +113,9 @@ def test_gate(tmp_path, monkeypatch):
             state.write_text(json.dumps({"token": "tok", "upstream": str(us.make_url("")), "until": time.time() + 60}))
             monkeypatch.setattr(gate, "STATE", str(state))
             async with TestClient(TestServer(gate.app())) as c:
-                assert (await c.get("/")).status == 404                                  # no cookie
+                r = await c.get("/")
+                assert r.status == 404 and r.headers["X-Robots-Tag"].startswith("noindex")      # no cookie
+                assert "Disallow: /" in await (await c.get("/robots.txt")).text()
                 assert (await c.get("/__forge?t=wrong")).status == 403
                 r = await c.get("/__forge?t=tok&next=/en/app/", allow_redirects=False)
                 assert r.status == 302 and r.headers["Location"] == "/en/app/"

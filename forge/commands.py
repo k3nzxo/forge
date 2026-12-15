@@ -240,10 +240,7 @@ def add_commands(bot):
             await bot.stop_preview(f"Stopped by {i.user.display_name}.")
             await i.followup.send("⏹️ Preview stopped.", ephemeral=True)
             return
-        p = bot.by_key.get(pv["key"])
-        v = discord.ui.View()
-        for label, url in bot.preview_links(p, pv["token"]):
-            v.add_item(discord.ui.Button(label=label, url=url, emoji="👀"))
+        v = bot.links_view()
         await i.response.send_message(f"👀 Preview of job **#{pv['job']}** · <#{pv['thread']}> · until {ui.ts(pv['until'])}",
                                       view=v, ephemeral=True)
 

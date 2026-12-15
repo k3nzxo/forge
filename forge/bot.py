@@ -1234,6 +1234,14 @@ class Forge(Ops, discord.Client):
                 return
             await i.response.send_message("👀 Building the preview, it appears in this thread.", ephemeral=True)
             await self.start_preview(job)
+        elif act == "previewlinks":
+            pv, v = self.preview, self.links_view()
+            if not self.is_owner(i.user):
+                await i.response.send_message("Only the server owner gets the preview links.", ephemeral=True)
+            elif v is None or pv.get("job") != args[0]:
+                await i.response.send_message("This preview is no longer running.", ephemeral=True)
+            else:
+                await i.response.send_message(f"👀 Only you see this · valid until {ui.ts(pv['until'])}", view=v, ephemeral=True)
         elif act == "previewstop":
             await i.response.defer(ephemeral=True)
             await self.stop_preview(f"Stopped by {i.user.display_name}.")
