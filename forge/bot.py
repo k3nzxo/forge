@@ -28,7 +28,7 @@ from .metrics import Host
 from .state import State
 from .ops import PREVIEW_HOURS
 from .tidy import Tidy
-from .werkstatt import KINDS, Werkstatt
+from .werkstatt import GENERAL, KINDS, Werkstatt
 
 log = logging.getLogger("forge")
 TZ = ZoneInfo("Europe/Berlin")
@@ -89,6 +89,7 @@ class Forge(Ops, Extras, Tidy, discord.Client):
         super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none())
         self.projects = projects
         self.by_key = {p["key"]: p for p in projects}
+        self.by_key.setdefault(GENERAL["key"], GENERAL)   # general questions (not in self.projects)
         self.state, self.history = state, history
         self.gh_token = gh_token
         self.guild_name, self.guild_id = guild_name, guild_id

@@ -190,3 +190,21 @@ def test_steps():
                                                          {"type": "tool_use", "name": "Bash", "input": {"command": "cd api &&\n pytest -q"}}]}}, "/w/1")
     assert r.steps == ["✏️ api/x.py", "▶️ `cd api && pytest -q`"]
     assert ws.slug("Add Dark-Mode!!") == "add-dark-mode"
+
+
+def test_general_question_without_repository(tmp_path, monkeypatch):
+    bot, w, _ = setup(tmp_path, monkeypatch)
+    bot.by_key[ws.GENERAL["key"]] = ws.GENERAL
+
+    async def go():
+        job = await w.submit("ask", ws.GENERAL, "Question: what is a good backup rotation?", User())
+        await w.execute(job)
+        return job
+    job = asyncio.run(go())
+    assert job["status"] == "answered" and not bot.gh.opened
+    assert not os.path.isdir(os.path.join(ws.WORK, "repos", "general"))      # nothing cloned
+    cmd = w.command(job, ws.GENERAL)
+    rules = cmd[cmd.index("--append-system-prompt") + 1]
+    assert rules == ws.GENERAL_RULES and "Bash" in cmd[cmd.index("--disallowedTools"):]
+    asyncio.run(w.cleanup(job))
+    assert not os.path.isdir(os.path.join(ws.WORK, "jobs", job["id"]))

@@ -38,6 +38,11 @@ KIND_RULES = {
     "review": "Review the changes of this pull request (git diff origin/{base}...HEAD) for bugs, security problems and unclear code. "
               "Do not change anything. List findings by severity, each with file:line and one sentence on why it is a problem.",
 }
+# questions that belong to no project: no repository, the worker may look things up on the web
+GENERAL = {"key": "general", "name": "general", "title": "General", "emoji": "💡", "general": True}
+GENERAL_RULES = """You are the Forge assistant on a server, unattended: nobody can answer questions while you work.
+Answer the owner's general question (not tied to one of their code projects). Use web search when facts may be recent.
+Reply in English, short and clear. Do not create, change or run anything on the server."""
 STATUS_ICON = {"waiting": "⏸️", "queued": "⏳", "running": "🔄", "done": "🟣", "answered": "✅", "merged": "✅", "dropped": "🗑️",
                "failed": "❌", "stopped": "⏹️"}
 
@@ -401,6 +406,10 @@ class Werkstatt:
         return await t.send(**kw)
 
     async def prepare(self, job: dict, project: dict) -> str:
+        if project.get("general"):                 # no repository: an empty folder to work in
+            wt = os.path.join(WORK, "jobs", job["id"])
+            os.makedirs(wt, exist_ok=True)
+            return wt
         env = git_env(self.token)
         base = os.path.join(WORK, "repos", project["key"])
         os.makedirs(os.path.dirname(base), exist_ok=True)
@@ -430,12 +439,12 @@ class Werkstatt:
 
     def command(self, job: dict, project: dict) -> List[str]:
         memory = getattr(self.bot, "memory_prompt", lambda key: "")(project["key"])
-        rules = "\n\n".join(x for x in (BASE_RULES, project.get("rules", ""), memory,
-                                        KIND_RULES[job["kind"]].format(base=project.get("branch", "main"))) if x)
+        rules = GENERAL_RULES if project.get("general") else "\n\n".join(
+            x for x in (BASE_RULES, project.get("rules", ""), memory, KIND_RULES[job["kind"]].format(base=project.get("branch", "main"))) if x)
         cmd = [*self.claude_cmd, "-p", job["next"], "--output-format", "stream-json", "--verbose",
                "--permission-mode", "bypassPermissions", "--append-system-prompt", rules]
         if job["kind"] != "job":
-            cmd += ["--disallowedTools", "Edit", "Write", "NotebookEdit"]
+            cmd += ["--disallowedTools", "Edit", "Write", "NotebookEdit"] + (["Bash"] if project.get("general") else [])
         if job.get("session"):
             cmd += ["--resume", job["session"]]
         if os.environ.get("CLAUDE_MODEL"):
@@ -642,6 +651,9 @@ class Werkstatt:
         await self.changed()
 
     async def cleanup(self, job: dict):
+        if job["project"] == GENERAL["key"]:
+            shutil.rmtree(os.path.join(WORK, "jobs", job["id"]), ignore_errors=True)
+            return
         base = os.path.join(WORK, "repos", job["project"])
         wt = os.path.join(WORK, "jobs", job["id"])
         if os.path.isdir(wt):

@@ -19,6 +19,7 @@ def add_commands(bot):
     tree = bot.tree
     all_choices = [app_commands.Choice(name=bot.title(p), value=p["key"]) for p in bot.projects]
     choices = [app_commands.Choice(name=bot.title(p), value=p["key"]) for p in bot.code_projects]
+    ask_choices = choices + [app_commands.Choice(name="💡 General question (no project)", value="general")]
     deploy_choices = [c for c in all_choices if bot.by_key[c.value].get("deploy")] or all_choices
 
     def pick(choice: Optional[app_commands.Choice[str]]) -> dict:
@@ -126,9 +127,9 @@ def add_commands(bot):
                   screenshot: Optional[discord.Attachment] = None, after: Optional[int] = None):
         await submit(i, "job", project, task, attachment=screenshot, after=after)
 
-    @tree.command(name="ask", description="Claude worker: answer a question about the code (changes nothing)")
-    @app_commands.describe(question="What do you want to know?", project="Which project")
-    @app_commands.choices(project=choices)
+    @tree.command(name="ask", description="Claude worker: answer a question about the code or anything else (changes nothing)")
+    @app_commands.describe(question="What do you want to know?", project="Which project, or General for anything else")
+    @app_commands.choices(project=ask_choices)
     async def ask(i: discord.Interaction, question: str, project: Optional[app_commands.Choice[str]] = None):
         await submit(i, "ask", project, question)
 

@@ -264,12 +264,14 @@ class Extras:
         if problem:
             e.set_footer(text=problem[:200])
         v = discord.ui.View(timeout=None)
-        for row, p in enumerate(self.code_projects[:5]):
+        for row, p in enumerate(self.code_projects[:4]):
             k = p["key"]
             v.add_item(discord.ui.Button(label=f"Job · {self.title(p)}", emoji="🛠️", style=discord.ButtonStyle.primary,
                                          custom_id=f"forge:inbox:job:{k}:{m.id}", row=row))
             v.add_item(discord.ui.Button(label="Ask", emoji="💬", custom_id=f"forge:inbox:ask:{k}:{m.id}", row=row))
             v.add_item(discord.ui.Button(label="Task", emoji="📋", custom_id=f"forge:inbox:task:{k}:{m.id}", row=row))
+        v.add_item(discord.ui.Button(label="General question", emoji="💡", style=discord.ButtonStyle.success,
+                                     custom_id=f"forge:inbox:ask:general:{m.id}", row=min(len(self.code_projects), 4)))
         await m.reply(embed=e, view=v)
 
     async def inbox_button(self, i: discord.Interaction, kind: str, key: str, iid: str):
