@@ -250,3 +250,26 @@ def test_runner_mode(tmp_path, monkeypatch):
             bad = await c.post("/run", headers={"X-Forge-Secret": "r"}, json={"args": ["bash", "-c", "x"], "cwd": "/work/jobs/1", "job": "1"})
             assert bad.status == 400
     asyncio.run(go())
+
+
+def test_error_scan_reads_each_line_once(tmp_path, monkeypatch):
+    """A line in the second of the previous scan's mark used to be read by both scans (Seen 2 times)."""
+    line_at = 1000.068
+    calls = []
+
+    async def logs(session, base, name, tail=40, since=None, until=None):
+        calls.append((since, until))
+        inside = (since is None or line_at >= since) and (until is None or line_at <= until)
+        return "2026-12-16 19:50:51.068 UTC [3221] FATAL:  role \"postgres\" does not exist\n" if inside else ""
+
+    async def go():
+        b, PJ, now = filled(tmp_path)
+        b.docker_api, b.session = "http://proxy", None
+        b.containers = [{"name": "juiced-db-1", "project": "juiced", "service": "db", "state": "running", "status": "Up 3 hours"}]
+        monkeypatch.setattr("forge.docker.logs", logs)
+        for t in (999.5, 1000.9, 1060.9, 1120.9):          # scans every minute, one of them in the line's second
+            monkeypatch.setattr("forge.ops.time.time", lambda t=t: t)
+            await b.scan_errors()
+        assert [e["count"] for e in b.errors.values()] == [1]
+        assert all(a == b2 for (_, a), (b2, _) in zip(calls, calls[1:]))     # each window starts where the last ended
+    asyncio.run(go())

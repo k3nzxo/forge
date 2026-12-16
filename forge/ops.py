@@ -18,6 +18,7 @@ log = logging.getLogger("forge")
 TZ = ZoneInfo("Europe/Berlin")
 ROLES = [("owner", "Owner", ui.ORANGE), ("bots", "Bots", 0x5B6EE1)]
 ERROR_EDIT_EVERY = 300          # edit a repeating error's message at most every 5 minutes
+LOG_LAG = 2                     # seconds: the log scan stops this far behind now
 NEW_ERRORS_PER_HOUR = 6         # more new errors than this in an hour: one summary instead of a message each
 PREVIEW_HOURS = 12
 SMOKE_SLOW_MS = 3000
@@ -179,7 +180,9 @@ class Ops:
             return
         known = {p.get("compose"): p for p in self.projects if p.get("compose")}
         marks = self.state.data.setdefault("log_marks", {})
-        now = int(time.time())
+        # Each scan reads (last mark, now - LOG_LAG]: the windows don't overlap, so a line is counted once
+        # (whole-second marks read the same second twice), and the lag lets lines still in flight land first.
+        now = time.time() - LOG_LAG
         for c in self.containers:
             p = known.get(c["project"])
             if p is None or c["state"] != "running":
@@ -188,7 +191,7 @@ class Ops:
             marks[c["name"]] = now
             if since is None:
                 continue                         # first look: start from now, no backfill
-            text = await docker.logs(self.session, self.docker_api, c["name"], 2000, since=since)
+            text = await docker.logs(self.session, self.docker_api, c["name"], 2000, since=since, until=now)
             if not text:
                 continue
             if c["service"] in (p.get("access_log") or []):
