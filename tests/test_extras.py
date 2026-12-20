@@ -380,3 +380,28 @@ def test_look_rules_and_job_dir(tmp_path):
     p = next(x for x in j.load(open("projects.json", encoding="utf-8")) if x["key"] == "juiced")
     assert {x["name"] for x in p["dev"]["procs"]} == {"api", "web"} and "{name}" in p["dev"]["login"]
     assert look.fill(p["dev"]["env"]["DATABASE_URL"], {"dev": "/work/jobs/3-dev"}) == "sqlite:////work/jobs/3-dev/dev.db"
+
+
+def test_backuptest_uses_a_host_folder_the_deployer_cannot_see(tmp_path, monkeypatch):
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "backuptest.sh").write_text("")
+    (tmp_path / "projects.json").write_text(json.dumps([
+        {"key": "a", "preview": {"backups_host": "/mnt/only-on-the-host"}}, {"key": "b"}]))
+    monkeypatch.setattr(deployer, "FORGE_DIR", str(tmp_path))
+    monkeypatch.setattr(deployer, "BUNDLED", str(tmp_path / "projects.json"))
+    monkeypatch.setattr(deployer, "DYNAMIC", str(tmp_path / "none.json"))
+    monkeypatch.setattr(deployer, "SECRET", "s")
+    calls = []
+
+    async def fake_stream(req, *cmd, **kw):
+        calls.append(cmd)
+        return deployer.web.Response(text="RESTORE_OK\n__EXIT__ 0\n")
+    monkeypatch.setattr(deployer, "stream", fake_stream)
+
+    async def go():
+        async with TestClient(TestServer(deployer.app())) as c:
+            h = {"X-Forge-Secret": "s"}
+            assert (await c.post("/backuptest/a", headers=h)).status == 200
+            assert (await c.post("/backuptest/b", headers=h)).status == 404
+    asyncio.run(go())
+    assert len(calls) == 1 and "type=bind,source=/mnt/only-on-the-host,target=/b,readonly" in calls[0]

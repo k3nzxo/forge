@@ -176,10 +176,13 @@ async def preview_stop(req: web.Request, p: dict):
 async def backuptest(req: web.Request, p: dict):
     src = (p.get("preview") or {}).get("backups_host") or p.get("backups_host")
     script = os.path.join(FORGE_DIR, "scripts", "backuptest.sh")
-    if not p.get("trusted") or not src or not os.path.isdir(src) or not os.path.exists(script):
+    if not p.get("trusted") or not src or not os.path.exists(script):
         return web.Response(status=404, text="no backups configured for this project")
+    src = os.path.expanduser(src)
     return await locked(req, lambda: stream(req, "docker", "run", "--rm", "--network", "none", "--memory", "512m",
-                                            "-v", f"{src}:/b:ro", "-v", f"{script}:/t.sh:ro", "postgres:16-alpine", "sh", "/t.sh"))
+                                            # src is a path on the host and may not exist in here; --mount fails when it is missing there
+                                            "--mount", f"type=bind,source={src},target=/b,readonly",
+                                            "-v", f"{script}:/t.sh:ro", "postgres:16-alpine", "sh", "/t.sh"))
 
 
 def db_cfg(p: dict):
