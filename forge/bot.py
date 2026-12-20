@@ -53,6 +53,7 @@ SYSTEM = [("commands", "💬・commands", ["befehle", "⌨・commands"], "Slash 
 DEPLOY_TIMEOUT = 900     # a deploy taking longer than this counts as stuck (s)
 DEPLOY_NO_RESTART = 240  # no container rebuilt, site is up: report as done after this long
 BACKUP_MAX_H = 27
+BACKUP_RETRY_H = 20
 DISK_MIN = 0.10
 VERB = {"opened": "opened", "closed": "closed", "merged": "merged", "reopened": "reopened"}
 KIND_COLOR = {"opened": ui.GREEN, "closed": ui.RED, "merged": ui.PURPLE, "reopened": ui.GREEN}
@@ -825,11 +826,23 @@ class Forge(Ops, Extras, Tidy, discord.Client):
                 if not first or now.hour == 8:
                     await self.send(self.chan(None, "feed"), embed=await self.morning_embed())
             week = now.strftime("%G-W%V")
-            if now.weekday() == 6 and now.hour >= 5 and self.state.get("backuptest_week") != week:
+            weekly = now.weekday() == 6 and now.hour >= 5 and self.state.get("backuptest_week") != week
+            if weekly:
                 self.state.set("backuptest_week", week)
-                for p in self.projects:
-                    if (p.get("preview") or {}).get("backups_host"):
-                        await self.backup_test(p)
+            for p in self.projects:
+                if not (p.get("preview") or {}).get("backups_host"):
+                    continue
+                bt = self.state.project(p["key"]).get("backuptest") or {}
+                # a failed test is repeated the next morning instead of staying red for a week
+                if weekly or (now.hour >= 5 and bt and not bt.get("ok") and time.time() - bt.get("at", 0) > BACKUP_RETRY_H * 3600):
+                    await self.backup_test(p)
+            if now.hour >= 4 and self.state.get("prune_day") != day:
+                self.state.set("prune_day", day)
+                code, out = await self.deployer_call("POST", "dockerprune", timeout=900)
+                if code is None and any(" 409 " in x for x in out):
+                    self.state.set("prune_day", None)       # a deploy is running: try again in a minute
+                else:
+                    log.info("docker prune: %s %s", code, " / ".join(out[-2:]))
             pv = self.preview
             if pv and pv.get("until", 0) < time.time():
                 await self.stop_preview(f"Expired after {PREVIEW_HOURS} hours.")

@@ -346,6 +346,17 @@ async def rebuild(req: web.Request) -> web.StreamResponse:
     return await locked(req, lambda: stream(req, *cmd, cwd=FORGE_DIR))
 
 
+# every deploy leaves build cache behind; without this the server disk fills up by itself (about 0.7 GB a day)
+PRUNE_CMD = ("docker builder prune -f --filter until=168h | tail -n 1; "     # cache from the last 7 days stays: builds stay fast
+             "docker image prune -f | tail -n 1")                              # only images no tag points to any more
+
+
+async def dockerprune(req: web.Request) -> web.StreamResponse:
+    if not authorized(req):
+        return web.Response(status=403, text="forbidden")
+    return await locked(req, lambda: stream(req, PRUNE_CMD, shell=True, cwd=FORGE_DIR))
+
+
 async def health(_req: web.Request) -> web.Response:
     return web.json_response({"ok": True, "projects": sorted(projects()), "busy": LOCK.locked()})
 
@@ -366,6 +377,7 @@ def app() -> web.Application:
     a.router.add_get("/slowq/{key}", guard(slowq))
     a.router.add_get("/hostinfo", hostinfo)
     a.router.add_post("/rebuild", rebuild)
+    a.router.add_post("/dockerprune", dockerprune)
     a.router.add_get("/health", health)
     return a
 

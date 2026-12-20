@@ -302,3 +302,46 @@ def test_info_cards(tmp_path):
         assert "no problems" in texts[("hq", "alerts")] and "/job" in texts[("system", "commands")]
         assert "Multi-POV" in texts[("hq", "deploys")]
     asyncio.run(go())
+
+
+def test_minute_loop_retries_red_backup_test_and_prunes_daily(tmp_path, monkeypatch):
+    J = {**P, "preview": {"backups_host": "/mnt/b"}}
+    b = make(tmp_path, (J,))
+    clock = {"now": fb.datetime(2026, 12, 21, 6, 0, tzinfo=fb.TZ)}       # Monday, no weekly test
+
+    class D(fb.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock["now"]
+    monkeypatch.setattr(fb, "datetime", D)
+    calls, tests = [], []
+
+    async def nothing():
+        return None
+
+    async def call(method, path, timeout=0, **kw):
+        calls.append(path)
+        return (None, ["deployer: 409 busy"]) if len(calls) == 1 else (0, ["Total reclaimed space: 2GB"])
+
+    async def backup_test(p, by=None):
+        tests.append(p["key"])
+    b.check_routines, b.daily, b.deployer_call, b.backup_test = nothing, nothing, call, backup_test
+    run = lambda: asyncio.run(b.minute_loop.coro(b))
+
+    b.state.project("juiced")["backuptest"] = {"ok": True, "at": time.time() - 30 * 3600}
+    run()
+    assert tests == [] and calls == ["dockerprune"]                    # green test is left alone; deploy running -> retry
+    run()
+    run()
+    assert calls == ["dockerprune", "dockerprune"]                     # then once a day only
+    b.state.project("juiced")["backuptest"] = {"ok": False, "at": time.time() - 2 * 3600}
+    run()
+    assert tests == []                                                 # failed just now: not straight away again
+    b.state.project("juiced")["backuptest"] = {"ok": False, "at": time.time() - 21 * 3600}
+    run()
+    assert tests == ["juiced"]                                         # red since yesterday: repeated
+    clock["now"] = fb.datetime(2026, 12, 27, 5, 1, tzinfo=fb.TZ)       # Sunday: weekly test as before
+    b.state.project("juiced")["backuptest"] = {"ok": True, "at": time.time()}
+    run()
+    run()
+    assert tests == ["juiced", "juiced"]

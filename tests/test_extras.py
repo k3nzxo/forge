@@ -382,6 +382,24 @@ def test_look_rules_and_job_dir(tmp_path):
     assert look.fill(p["dev"]["env"]["DATABASE_URL"], {"dev": "/work/jobs/3-dev"}) == "sqlite:////work/jobs/3-dev/dev.db"
 
 
+def test_dockerprune_keeps_recent_cache(tmp_path, monkeypatch):
+    monkeypatch.setattr(deployer, "SECRET", "s")
+    calls = []
+
+    async def fake_stream(req, *cmd, **kw):
+        calls.append((cmd, kw))
+        return deployer.web.Response(text="Total reclaimed space: 1GB\n__EXIT__ 0\n")
+    monkeypatch.setattr(deployer, "stream", fake_stream)
+
+    async def go():
+        async with TestClient(TestServer(deployer.app())) as c:
+            assert (await c.post("/dockerprune")).status == 403
+            assert (await c.post("/dockerprune", headers={"X-Forge-Secret": "s"})).status == 200
+    asyncio.run(go())
+    (cmd,), kw = calls[0]
+    assert kw["shell"] and "until=168h" in cmd and "image prune -f" in cmd and "-a" not in cmd.split() and "volume" not in cmd
+
+
 def test_backuptest_uses_a_host_folder_the_deployer_cannot_see(tmp_path, monkeypatch):
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scripts" / "backuptest.sh").write_text("")
